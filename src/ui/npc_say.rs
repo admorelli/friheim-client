@@ -9,8 +9,18 @@ use crate::window::{BarHit, Chrome, Frame, ScrollBar, Thumb};
 use crate::{Layer, contains, links, pickup};
 
 pub const SIZE: [f32; 2] = [280.0, 180.0];
-/// Where it first opens, at every screen size; then where it was left.
+/// Where it first opened on the classic 1024×768 canvas, kept for the
+/// layout tests; a new window opens at `default_position` for the screen
+/// it is on, then stays where it was left.
 pub const DEFAULT_POSITION: [f32; 2] = [200.0, 100.0];
+
+/// Where the window first opens on a `screen`: centred across, near the
+/// top, so the dialog (and the menu/input anchored under it) sits in the
+/// same place whatever the resolution or UI scale, instead of hugging
+/// the top-left corner of a wide canvas.
+pub fn default_position(screen: [f32; 2]) -> [f32; 2] {
+    [((screen[0] - SIZE[0]) / 2.0).floor().max(0.0), (screen[1] * 0.16).floor().clamp(24.0, 100.0)]
+}
 /// The text panel, filled #F2F2F2.
 pub const PANEL: [f32; 4] = [10.0, 10.0, 260.0, 140.0];
 pub const PANEL_FILL: [u8; 4] = [0xF2, 0xF2, 0xF2, 0xFF];
@@ -338,6 +348,14 @@ impl Default for SayWindow {
 }
 
 impl SayWindow {
+    /// A new window opening at `default_position` for this `screen`
+    /// (a saved place, when there is one, replaces it on restore).
+    pub fn new(screen: [f32; 2]) -> Self {
+        let mut window = Self::default();
+        window.frame.position = default_position(screen);
+        window
+    }
+
     pub fn size(&self) -> [f32; 2] {
         self.size
     }
@@ -548,6 +566,17 @@ mod tests {
         assert!(window.thumb.stop());
         // Off the bar: not taken.
         assert!(!window.press_scrollbar([300.0, 150.0]));
+    }
+
+    #[test]
+    fn first_opens_centred_on_any_screen() {
+        assert_eq!(default_position([1024.0, 768.0]), [372.0, 100.0]);
+        assert_eq!(default_position([1920.0, 1080.0]), [820.0, 100.0]);
+        assert_eq!(default_position([1365.0, 768.0]), [542.0, 100.0]);
+        assert_eq!(default_position([800.0, 600.0]), [260.0, 96.0]);
+        // A canvas narrower than the window never opens it off-screen.
+        assert_eq!(default_position([240.0, 320.0]), [0.0, 51.0]);
+        assert_eq!(SayWindow::new([1920.0, 1080.0]).frame.position, [820.0, 100.0]);
     }
 
     #[test]

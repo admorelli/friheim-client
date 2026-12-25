@@ -46,6 +46,16 @@ pub fn frame() -> Frame {
     frame
 }
 
+/// The window's first place on a `screen`: under the say window's first
+/// place there, so dialog and menu open as one group at any resolution
+/// (a saved place, when there is one, replaces it on restore).
+pub fn frame_at(screen: [f32; 2]) -> Frame {
+    let say = super::npc_say::default_position(screen);
+    let mut frame = Frame::new([say[0], say[1] + super::npc_say::SIZE[1] + 20.0], WIDTH);
+    frame.open = true;
+    frame
+}
+
 /// How many rows show for `count` items.
 fn rows(count: usize) -> usize {
     count.clamp(MIN_ROWS, MAX_ROWS)

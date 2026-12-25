@@ -347,9 +347,9 @@ impl App {
                     digits: Digits::load(gpu, &self.grf),
                     message_sprite: SpriteSet::at(&self.grf, "data\\sprite\\이팩트\\msg"),
                     dialog: None,
-                    say: npc_say::SayWindow::default(),
+                    say: npc_say::SayWindow::new(screen()),
                     special_popup: None,
-                    npc_menu: npc_menu::frame(),
+                    npc_menu: npc_menu::frame_at(screen()),
                     hit_boxes: Vec::new(),
                     fading_boxes: HashMap::new(),
                     skill_units: HashMap::new(),
@@ -1713,7 +1713,12 @@ impl App {
             // The box opens only for an NPC in view (a text one also for id 0).
             MapEvent::NpcInput { npc, text } => {
                 if game.units.contains_key(&npc) || (text && npc == 0) {
-                    game.dialog_for(npc).input = Some(npc_input::Input::new(text));
+                    // Anchored under the say window when there is one, so the
+                    // question and the box to answer it stay together; the
+                    // fixed screen corner only for an input on its own.
+                    let said = game.dialog.as_ref().is_some_and(|dialog| dialog.npc == npc && dialog.say_window());
+                    let input = if said { npc_input::Input::under(text, game.say.frame.position, game.say.size()) } else { npc_input::Input::new(text) };
+                    game.dialog_for(npc).input = Some(input);
                     game.front.raise(Top::NpcDialog);
                 }
             }

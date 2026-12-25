@@ -25,8 +25,24 @@ const NUMBER_LENGTH: usize = 12;
 const TEXT_LENGTH: usize = 70;
 
 /// Where both boxes open at this screen size, each time: (392, 320) at 1024×768.
+/// Only for an input with no say window over it; with one, `place_under` anchors it.
 pub fn corner(screen: [f32; 2]) -> [f32; 2] {
     [((screen[0] - 640.0) / 2.0 + 200.0).floor(), (200.0 * screen[1] / 480.0).floor()]
+}
+
+/// The gap between the say window and the input box under it.
+const UNDER_GAP: f32 = 8.0;
+
+/// Where a box `size` big opens under the say window at `say` (itself
+/// `say_size` big) on a `screen`: left edges aligned, just below it, so
+/// dialog and input stay together wherever the dialog was left and at
+/// any resolution. Kept whole on screen: shifted left at the right edge,
+/// and above the say window when there is no room below.
+pub fn place_under(say: [f32; 2], say_size: [f32; 2], size: [f32; 2], screen: [f32; 2]) -> [f32; 2] {
+    let x = say[0].clamp(0.0, (screen[0] - size[0]).max(0.0));
+    let below = say[1] + say_size[1] + UNDER_GAP;
+    let y = if below + size[1] <= screen[1] { below } else { say[1] - UNDER_GAP - size[1] };
+    [x, y.clamp(0.0, (screen[1] - size[1]).max(0.0))]
 }
 
 /// A number as C's `atoi` reads it: an optional `-` and the digits up to the first other character, wrapping
@@ -66,7 +82,18 @@ pub struct Input {
 impl Input {
     /// A number field starts with "0", a text field empty; it opens at `corner`.
     pub fn new(text: bool) -> Self {
-        let mut frame = Frame::new(corner(crate::screen()), if text { TEXT_SIZE[0] } else { NUMBER_SIZE[0] });
+        Self::at(text, corner(crate::screen()))
+    }
+
+    /// The same box opening under the say window at `say` (`say_size` big),
+    /// anchored to it instead of to a fixed corner of the screen.
+    pub fn under(text: bool, say: [f32; 2], say_size: [f32; 2]) -> Self {
+        let size = if text { TEXT_SIZE } else { NUMBER_SIZE };
+        Self::at(text, place_under(say, say_size, size, crate::screen()))
+    }
+
+    fn at(text: bool, place: [f32; 2]) -> Self {
+        let mut frame = Frame::new(place, if text { TEXT_SIZE[0] } else { NUMBER_SIZE[0] });
         frame.open = true;
         Self { text, typed: if text { String::new() } else { "0".into() }, frame }
     }
@@ -163,6 +190,19 @@ mod tests {
         let screen = crate::screen();
         assert_eq!(Input::new(false).ok_on(), offset(corner(screen), [121.0, 14.0]));
         assert_eq!(Input::new(true).ok_on(), offset(corner(screen), [291.0, 14.0]));
+    }
+
+    #[test]
+    fn opens_under_the_say_window_wherever_it_is() {
+        // Centred dialog on a wide canvas: the text box hangs under it, aligned.
+        assert_eq!(place_under([820.0, 100.0], [280.0, 180.0], TEXT_SIZE, [1920.0, 1080.0]), [820.0, 288.0]);
+        assert_eq!(place_under([372.0, 100.0], [280.0, 180.0], TEXT_SIZE, [1024.0, 768.0]), [372.0, 288.0]);
+        // Dialog dragged to the right edge: the wider box shifts left to stay whole.
+        assert_eq!(place_under([900.0, 100.0], [280.0, 180.0], TEXT_SIZE, [1024.0, 768.0]), [678.0, 288.0]);
+        // No room below: above the dialog instead of off the bottom.
+        assert_eq!(place_under([372.0, 560.0], [280.0, 180.0], TEXT_SIZE, [1024.0, 768.0]), [372.0, 506.0]);
+        // A grown say window (ZC_DIALOG_WINDOW_SIZE) pushes the box down with it.
+        assert_eq!(place_under([372.0, 100.0], [400.0, 300.0], NUMBER_SIZE, [1024.0, 768.0]), [372.0, 408.0]);
     }
 
     #[test]
