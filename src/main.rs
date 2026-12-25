@@ -787,8 +787,11 @@ const RENAME_PROMPT: usize = 2026;
 const QUIT_MESSAGE: usize = 17;
 /// What I Will Protect You says after the partner's name.
 const PROTECT_WORDS: usize = 759;
-/// "Do you want to return to the login screen?" (Esc at character select).
-const RETURN_TO_LOGIN_MESSAGE: usize = 3432;
+/// Friheim: Esc at character select returns to the launcher, not to a
+/// username/password login screen. The shipped message table's line 3432
+/// ("return to the login screen?") is empty in the current data, which left
+/// this box blank, so the question is ours and never depends on that table.
+const RETURN_TO_LAUNCHER_QUESTION: &str = "Return to the Friheim launcher?\n\nOK closes the game client. Cancel stays here.";
 const DELETE_QUESTION: usize = 19;
 const BIRTHDATE_MESSAGE: usize = 1815;
 /// Talking to another NPC while one's window is open.
@@ -1163,6 +1166,9 @@ enum NetEvent {
 struct Game {
     /// The windows' places as last saved (see `save_places`).
     saved_places: String,
+    /// Friheim: this character's windows file (server + account + character), so panel
+    /// open/closed, places and sizes restore per character, not globally.
+    windows_file: String,
     session: MapSession,
     /// Moving to another map server: the map to load once it lets us in, and whether the old connection's drop is still to come.
     server_move: Option<String>,
@@ -3092,15 +3098,24 @@ impl Wait {
 }
 
 /// Esc on a screen before a map: the login window, the service list and the server list ask to quit; character
-/// select asks to go back to the login screen.
-// ponytail: the game picks 3432 or 17 at character select by a setting we don't have; 3432 is what Esc does there.
-fn pre_map_escape(scene: &Scene) -> Option<(usize, Then)> {
+/// select asks to return to the Friheim launcher (OK closes the client, Cancel stays).
+fn pre_map_escape(scene: &Scene, messages: &[String]) -> Option<(String, Then)> {
+    let quit = || (confirm_text(messages, QUIT_MESSAGE), Then::Quit);
     match scene {
-        Scene::Login | Scene::Connections { .. } | Scene::ServerSelect { .. } => Some((QUIT_MESSAGE, Then::Quit)),
-        Scene::CharSelect(_) => Some((RETURN_TO_LOGIN_MESSAGE, Then::BackToLogin)),
+        Scene::Login | Scene::Connections { .. } | Scene::ServerSelect { .. } => Some(quit()),
+        Scene::CharSelect(_) => Some((RETURN_TO_LAUNCHER_QUESTION.to_owned(), Then::Quit)),
         // Making a character, Esc asks to quit (Return and the X go back).
-        Scene::CharMake(..) => Some((QUIT_MESSAGE, Then::Quit)),
+        Scene::CharMake(..) => Some(quit()),
         _ => None,
+    }
+}
+
+/// A confirm box's text: the message table's line, or a plain English
+/// fallback when that line is missing or empty, so a question is never blank.
+fn confirm_text(messages: &[String], id: usize) -> String {
+    match messages.get(id) {
+        Some(text) if !text.trim().is_empty() => text.clone(),
+        _ => "Are you sure?".to_owned(),
     }
 }
 
@@ -3114,6 +3129,8 @@ fn after_make_refused(scene: Scene) -> Scene {
 
 /// What a confirmed question or a prompt goes on to do.
 enum Then {
+    /// Retained for the upstream login flow; Friheim returns to the launcher instead.
+    #[allow(dead_code)]
     BackToLogin,
     /// Quit the client (Esc before a map, answered yes).
     Quit,
@@ -3564,8 +3581,32 @@ fn size_lines(inventory: [usize; 2], cart: [usize; 2], storage: usize, (width, [
 }
 
 /// The windows' places as saved: a line per window, its name, x, y and 1 when collapsed.
-fn window_places<'a>(frames: impl Iterator<Item = (&'a str, [f32; 2], bool)>) -> String {
-    frames.map(|(name, [x, y], minimized)| format!("{name} {x} {y} {}\n", u8::from(minimized))).collect()
+fn window_places<'a>(frames: impl Iterator<Item = (&'a str, [f32; 2], bool, bool)>) -> String {
+    frames.map(|(name, [x, y], minimized, open)| format!("{name} {x} {y} {} {}\n", u8::from(minimized), u8::from(open))).collect()
+}
+
+/// Friheim: panels whose open/closed state is restored at login. Server-driven or
+/// entity-bound windows (storage, NPC, guild, cart, pet, companions) are excluded:
+/// they reopen from their own context, never as empty shells.
+const RESTORED_OPEN: [&str; 9] = ["hotkeys", "quick_slot", "basic_info", "inventory", "equipment", "skills", "status", "party", "quest"];
+
+/// The open flags from `window_places` lines (the fifth word; absent in older files).
+fn parse_window_open(text: &str) -> HashMap<&str, bool> {
+    text.lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let name = words.next()?;
+            let _ = [words.next()?, words.next()?, words.next()?];
+            Some((name, words.next()? == "1"))
+        })
+        .collect()
+}
+
+/// Friheim: the per-character windows settings file name. The login server is part of
+/// the key so the same account/character ids on Pure, Swift and Storm never collide.
+fn windows_file_name(server: &str, account_id: u32, character_id: u32) -> String {
+    let server: String = server.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    format!("windows_{server}_{account_id}_{character_id}")
 }
 
 /// Reads `window_places`' lines back; a line it can't read is skipped.
@@ -5144,7 +5185,7 @@ impl App {
             Action::Reserve(id) => self.char_session.as_mut().map(|session| session.reserve_delete(id)),
             Action::CancelReserve(id) => self.char_session.as_mut().map(|session| session.cancel_delete(id)),
             Action::Delete(id) => return self.ask(DELETE_QUESTION, Then::AskBirthdate(id)),
-            Action::Close => return self.ask(QUIT_MESSAGE, Then::BackToLogin),
+            Action::Close => return self.ask_text(RETURN_TO_LAUNCHER_QUESTION.to_owned(), Then::Quit),
             Action::Move(from, to, moves) => return self.ask(MOVE_QUESTION, Then::Move(from, to, moves)),
             Action::Rename(id) => {
                 let Scene::CharSelect(select) = &self.scene else { return };
@@ -5319,13 +5360,16 @@ impl App {
     /// Puts a question (message `id`) with OK and Cancel over the current scene.
     /// Esc on a screen before a map: its question (`pre_map_escape`).
     fn escape_before_map(&mut self) {
-        if let Some((question, then)) = pre_map_escape(&self.scene) {
-            self.ask(question, then);
+        if let Some((question, then)) = pre_map_escape(&self.scene, &self.messages) {
+            self.ask_text(question, then);
         }
     }
 
     fn ask(&mut self, id: usize, then: Then) {
-        let text = self.message_text(id);
+        self.ask_text(confirm_text(&self.messages, id), then);
+    }
+
+    fn ask_text(&mut self, text: String, then: Then) {
         let back = std::mem::replace(&mut self.scene, Scene::Login);
         self.scene = Scene::Confirm(text, then, Box::new(back));
     }
@@ -6528,11 +6572,18 @@ mod tests {
 
     #[test]
     fn saves_where_the_windows_were_left() {
-        let saved = window_places([("inventory", [0.0, 120.0], false), ("status", [185.5, 300.0], true)].into_iter());
-        assert_eq!(saved, "inventory 0 120 0\nstatus 185.5 300 1\n");
+        let saved = window_places([("inventory", [0.0, 120.0], false, true), ("status", [185.5, 300.0], true, false)].into_iter());
+        assert_eq!(saved, "inventory 0 120 0 1\nstatus 185.5 300 1 0\n");
         let read = parse_window_places(&saved);
         assert_eq!((read["inventory"], read["status"]), (([0.0, 120.0], false), ([185.5, 300.0], true)));
+        let open = parse_window_open(&saved);
+        assert_eq!((open["inventory"], open["status"]), (true, false));
+        // Older files without the open flag still read, with no open state to restore.
         assert!(parse_window_places("broken line\nskills 1 2 0").contains_key("skills"));
+        assert!(!parse_window_open("skills 1 2 0").contains_key("skills"));
+        // Per-character file: realms with colliding ids stay apart.
+        assert_eq!(windows_file_name("127.0.0.1:6900", 2000000, 150001), "windows_127_0_0_1_6900_2000000_150001");
+        assert_ne!(windows_file_name("127.0.0.1:6900", 1, 2), windows_file_name("127.0.0.1:26900", 1, 2));
         // The sizes ride along and read back.
         let sizes = size_lines([8, 4], [6, 5], 13, (248.0, [2, 7]));
         let read = parse_window_places(&sizes);
@@ -7878,13 +7929,20 @@ mod tests {
 
     #[test]
     fn asks_before_leaving_a_screen_before_the_map() {
-        assert!(matches!(pre_map_escape(&Scene::Login), Some((QUIT_MESSAGE, Then::Quit))));
-        assert!(matches!(pre_map_escape(&Scene::Connections { selected: 0 }), Some((QUIT_MESSAGE, Then::Quit))));
+        let mut messages = vec![String::new(); 4000];
+        messages[QUIT_MESSAGE] = "Quit?".into();
+        assert!(matches!(pre_map_escape(&Scene::Login, &messages), Some((text, Then::Quit)) if text == "Quit?"));
+        assert!(matches!(pre_map_escape(&Scene::Connections { selected: 0 }, &messages), Some((text, Then::Quit)) if text == "Quit?"));
         let waiting = Scene::Waiting(Wait::Quiet, Box::new(Scene::Login));
-        assert!(pre_map_escape(&waiting).is_none(), "a box over the screen takes Esc itself");
+        assert!(pre_map_escape(&waiting, &messages).is_none(), "a box over the screen takes Esc itself");
         // Making a character, Esc asks to quit.
         let making = Scene::CharMake(Box::new(char_make::Make::blank(2)), Box::new(char_select::Select::new(Vec::new(), Vec::new(), 9)));
-        assert!(matches!(pre_map_escape(&making), Some((QUIT_MESSAGE, Then::Quit))));
+        assert!(matches!(pre_map_escape(&making, &messages), Some((text, Then::Quit)) if text == "Quit?"));
+        // Friheim: Esc at character select asks in English to return to the
+        // launcher, even when the shipped message table has no line for it.
+        let select = Scene::CharSelect(Box::new(char_select::Select::new(Vec::new(), Vec::new(), 9)));
+        assert!(matches!(pre_map_escape(&select, &[]), Some((text, Then::Quit)) if text == RETURN_TO_LAUNCHER_QUESTION));
+        assert_eq!(confirm_text(&[], QUIT_MESSAGE), "Are you sure?");
         // A refused name's box closes onto character select.
         assert!(matches!(after_make_refused(making), Scene::CharSelect(_)));
     }

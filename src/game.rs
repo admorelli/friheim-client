@@ -1139,7 +1139,7 @@ impl Game {
         if frames.iter().any(|(_, frame)| frame.dragging()) {
             return;
         }
-        let mut places = window_places(frames.iter().map(|(name, frame)| (*name, frame.position, frame.minimized)));
+        let mut places = window_places(frames.iter().map(|(name, frame)| (*name, frame.position, frame.minimized, frame.open)));
         // Sizes ride along as lines of their own ("inventory_size columns rows 0", "shop_size width rows 0").
         places += &format!("{PARTY_MODE} 0 {} 0\n", self.party_window.mode);
         let [mode_0, mode_1] = self.party_window.grip_rows();
@@ -1158,7 +1158,10 @@ impl Game {
         let [identify, card] = self.pick_places;
         places += &format!("{IDENTIFY_LIST_PLACE} {} {} 0\n{CARD_LIST_PLACE} {} {} 0\n", identify[0], identify[1], card[0], card[1]);
         let quest = self.quest_window.frame.position;
-        places += &format!("{QUEST_PLACE} {} {} 0\n", quest[0], quest[1]);
+        places += &format!("{QUEST_PLACE} {} {} 0 {}\n", quest[0], quest[1], u8::from(self.quest_window.frame.open));
+        places += &format!("basic_menu 0 0 0 {}\n", u8::from(self.basic_info.menu_open));
+        let achievement = self.achievement_window.frame.position;
+        places += &format!("achievement {} {} 0 {}\n", achievement[0], achievement[1], u8::from(self.achievement_window.frame.open));
         let [x, y, width, height] = self.talks.place;
         places += &format!("{WHISPER_PLACE} {x} {y} 0\n{WHISPER_SIZE} {width} {height} 0\n");
         for (name, [x, y]) in [EMOTION_LIST_PLACE, MACRO_PLACE].into_iter().zip(self.window_places) {
@@ -1168,7 +1171,7 @@ impl Game {
             places += &format!("{name} {x} {y} 0\n");
         }
         if places != self.saved_places {
-            if let Some(path) = settings_path("windows") {
+            if let Some(path) = settings_path(&self.windows_file) {
                 let _ = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(path, &places));
             }
             self.saved_places = places;
@@ -1223,12 +1226,31 @@ impl Game {
         if control::driven() {
             return;
         }
-        let Some(text) = settings_path("windows").and_then(|path| std::fs::read_to_string(path).ok()) else { return };
+        // This character's file first; the old global file seeds a character never seen.
+        let text = settings_path(&self.windows_file)
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .or_else(|| settings_path("windows").and_then(|path| std::fs::read_to_string(path).ok()));
+        let Some(text) = text else { return };
         let saved = parse_window_places(&text);
+        let open = parse_window_open(&text);
         for (name, frame) in self.panel_frames() {
             if let Some(&(position, minimized)) = saved.get(name) {
                 frame.position = window::dragged_to(position, [0.0, 0.0]);
                 frame.minimized = minimized;
+            }
+            if RESTORED_OPEN.contains(&name)
+                && let Some(&was_open) = open.get(name)
+            {
+                frame.open = was_open;
+            }
+        }
+        if let Some(&menu_open) = open.get("basic_menu") {
+            self.basic_info.menu_open = menu_open;
+        }
+        if let Some(&(place, _)) = saved.get("achievement") {
+            self.achievement_window.frame.position = window::dragged_to(place, [0.0, 0.0]);
+            if let Some(&was_open) = open.get("achievement") {
+                self.achievement_window.frame.open = was_open;
             }
         }
         if let Some(&([columns, rows], _)) = saved.get(INVENTORY_SIZE) {
@@ -1281,6 +1303,9 @@ impl Game {
         }
         if let Some(&(place, _)) = saved.get(QUEST_PLACE) {
             self.quest_window.frame.position = quest::restored_place(place, screen());
+            if let Some(&was_open) = open.get(QUEST_PLACE) {
+                self.quest_window.frame.open = was_open;
+            }
         }
         if let (Some(&([x, y], _)), Some(&(size, _))) = (saved.get(WHISPER_PLACE), saved.get(WHISPER_SIZE)) {
             let [width, height] = whisper::talk_size(size);

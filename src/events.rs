@@ -297,6 +297,7 @@ impl App {
                 let scene = world::SceneLight::load(ambient, diffuse);
                 self.scene = Scene::Game(Box::new(Game {
                     saved_places: String::new(),
+                    windows_file: windows_file_name(&self.login_server().0, account.account_id, me.id),
                     session,
                     server_move: None,
                     leaving_server: false,
