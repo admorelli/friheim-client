@@ -11,6 +11,7 @@ use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 mod decode;
+mod gateway;
 mod map_event;
 mod map_session;
 
@@ -113,7 +114,7 @@ pub fn login(address: &str, version: u32, username: &str, password: &str) -> Res
     if !PASSWORD_LOGIN_ENABLED {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "password login is disabled; sign in through the Friheim launcher").into());
     }
-    std::panic::catch_unwind(|| request_login_packet(address, &encode_login(version, username, password)))
+    std::panic::catch_unwind(|| request_login_packet(address, &encode_login(version, username, password), None))
         .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::InvalidData, "unreadable login reply").into()))
 }
 
@@ -136,12 +137,14 @@ fn encode_login(version: u32, username: &str, password: &str) -> Vec<u8> {
 /// the launcher. It never receives or sends the account password,
 /// and never sends an MD5 password packet.
 pub fn login_with_ticket(address: &str, version: u32, username: &str, ticket: &str) -> Result<LoginAccepted, LoginError> {
-    std::panic::catch_unwind(|| request_login_packet(address, &encode_ticket_login(version, username, ticket)))
+    std::panic::catch_unwind(|| request_login_packet(address, &encode_ticket_login(version, username, ticket), Some(ticket)))
         .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::InvalidData, "unreadable login reply").into()))
 }
 
-fn request_login_packet(address: &str, packet: &[u8]) -> Result<LoginAccepted, LoginError> {
-    let mut stream = TcpStream::connect(address)?;
+fn request_login_packet(address: &str, packet: &[u8], ticket: Option<&str>) -> Result<LoginAccepted, LoginError> {
+    // Gateway mode dials the login gateway port with the game ticket
+    // and ignores `address`; plaintext development dials it directly.
+    let mut stream = gateway::open(gateway::Channel::Login, ticket, || TcpStream::connect(address))?;
     // The client gives up after 15 s itself (`Wait::Login`).
     stream.set_read_timeout(Some(Duration::from_secs(20)))?;
     stream.write_all(packet)?;
@@ -634,7 +637,7 @@ pub enum CharEvent {
 
 /// A char server connection; events arrive on a reader thread until the connection closes.
 pub struct CharSession {
-    stream: TcpStream,
+    stream: gateway::NetStream,
     account_id: u32,
     /// When the last PING went out (or the connection was made).
     pinged: Instant,
@@ -642,7 +645,11 @@ pub struct CharSession {
 
 impl CharSession {
     pub fn connect(server: &CharServer, login: &LoginAccepted, mut on_event: impl FnMut(CharEvent) + Send + 'static) -> io::Result<Self> {
-        let mut stream = TcpStream::connect_timeout(&(Ipv4Addr::from(server.ip), server.port).into(), CONNECT_TIMEOUT)?;
+        // Gateway mode dials the char gateway port with the route
+        // ticket and ignores the advertised server.ip/port.
+        let mut stream = gateway::open(gateway::Channel::Char, None, || {
+            TcpStream::connect_timeout(&(Ipv4Addr::from(server.ip), server.port).into(), CONNECT_TIMEOUT)
+        })?;
         stream.set_nodelay(true)?;
         let mut enter = Vec::with_capacity(17);
         enter.extend_from_slice(&CH_ENTER.to_le_bytes());
@@ -2645,7 +2652,7 @@ impl Beats {
 }
 
 /// The map server's socket: every packet written is traced and shown to `SENT_HOOK` first.
-struct Wire(TcpStream);
+struct Wire(gateway::NetStream);
 
 impl Wire {
     fn write_all(&mut self, packet: &[u8]) -> io::Result<()> {

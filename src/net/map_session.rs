@@ -4,7 +4,11 @@ use super::*;
 
 impl MapSession {
     pub fn connect(ticket: &MapTicket, client_tick: u32, mut on_event: impl FnMut(MapEvent) + Send + 'static) -> io::Result<Self> {
-        let stream = TcpStream::connect_timeout(&(Ipv4Addr::from(ticket.address.0), ticket.address.1).into(), CONNECT_TIMEOUT)?;
+        // Gateway mode dials the map gateway port with the route
+        // ticket and ignores the advertised ticket.address.
+        let stream = gateway::open(gateway::Channel::Map, None, || {
+            TcpStream::connect_timeout(&(Ipv4Addr::from(ticket.address.0), ticket.address.1).into(), CONNECT_TIMEOUT)
+        })?;
         stream.set_nodelay(true)?;
         let mut enter = Vec::with_capacity(23);
         enter.extend_from_slice(&CZ_ENTER.to_le_bytes());
