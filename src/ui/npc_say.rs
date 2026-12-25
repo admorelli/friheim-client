@@ -1,5 +1,6 @@
 //! An NPC's say window (ZC_SAY_DIALOG): 280×180 in the sys box frame with no title bar, its text on a grey panel
-//! wrapped character by character at 215 px and scrolled only by the player, and the Next or Close button.
+//! wrapped between words across the panel (236 px at the default size) and scrolled only by the player, and the
+//! Next or Close button inset from the window's corner.
 //! ZC_DIALOG_WINDOW_SIZE grows it (never under that size) and ZC_DIALOG_WINDOW_POS moves it.
 
 use std::time::{Duration, Instant};
@@ -26,7 +27,9 @@ pub const PANEL: [f32; 4] = [10.0, 10.0, 260.0, 140.0];
 pub const PANEL_FILL: [u8; 4] = [0xF2, 0xF2, 0xF2, 0xFF];
 /// Where the text starts, and where its lines break.
 pub const TEXT_AT: [f32; 2] = [13.0, 10.0];
-pub const WRAP_WIDTH: f32 = 215.0;
+/// Text width at the default size: from TEXT_AT to 8 px short of the scrollbar, so lines use the panel
+/// instead of stopping 42 px short of its right edge.
+pub const WRAP_WIDTH: f32 = 236.0;
 /// Lines are the font's line height plus this apart.
 pub const LINE_GAP: f32 = 6.0;
 /// An item's picture in the text (`^i[id]`): a box this wide and tall on the line, the item's icon at its top left.
@@ -40,7 +43,8 @@ pub const SCROLLBAR: [f32; 2] = [257.0, 10.0];
 /// The wheel, Up/Down, the bar's arrows and a press on its track scroll this much.
 pub const SCROLL_STEP: f32 = 30.0;
 /// Next and Close.
-pub const BUTTON_AT: [f32; 2] = [234.0, 156.0];
+/// 8 px in from the right and bottom edges, clear of the panel above it.
+pub const BUTTON_AT: [f32; 2] = [230.0, 152.0];
 pub const BUTTON: [f32; 2] = [42.0, 20.0];
 /// Next, a clicked Close and the menu's OK are each ignored until this long after the last of them went through.
 pub const THROTTLE: Duration = Duration::from_millis(300);
@@ -237,14 +241,17 @@ fn scroll_range(text_height: f32, panel_height: f32) -> f32 {
     (text_height - panel_height).max(0.0)
 }
 
-/// The panel's fill (the frame is the system box's, `pickup::Assets`).
+/// The panel's fill and the footer's (the frame is the system box's, `pickup::Assets`). The footer is opaque
+/// white, not the chrome's translucent panel body: the text panel is opaque, so a translucent footer showed
+/// the world through a strip under the panel, above the button.
 pub struct Assets {
     panel: Texture,
+    footer: Texture,
 }
 
 impl Assets {
     pub fn load(gpu: &Gpu) -> Self {
-        Self { panel: gpu.solid(PANEL_FILL) }
+        Self { panel: gpu.solid(PANEL_FILL), footer: gpu.solid([0xFF, 0xFF, 0xFF, 0xFF]) }
     }
 }
 
@@ -368,9 +375,17 @@ impl SayWindow {
         self.size[0] - (SIZE[0] - PANEL[2])
     }
 
-    /// Where a line of text breaks: 215 px, whatever size a script gives the window.
+    /// Where a line of text breaks: across the panel, 8 px short of the scrollbar, so a window a script
+    /// grows wraps wider instead of leaving the extra panel empty.
     pub fn wrap_width(&self) -> f32 {
-        WRAP_WIDTH
+        // The panel less the text's left inset and the scrollbar with its 8 px gap: WRAP_WIDTH at 280 wide.
+        (self.panel_width() - (PANEL[2] - WRAP_WIDTH)).max(120.0)
+    }
+
+    /// The footer strip under the panel, inside the frame's 14 px edges: from the panel's bottom to the
+    /// bottom edge piece, 16 px tall at any window size, with the button over it.
+    fn footer_box(&self) -> [f32; 4] {
+        [14.0, PANEL[1] + self.panel_height(), self.size[0] - 28.0, self.size[1] - 14.0 - (PANEL[1] + self.panel_height())]
     }
 
     fn button_at(&self) -> [f32; 2] {
@@ -457,6 +472,8 @@ impl SayWindow {
     pub fn draw<'a>(&self, layer: &mut Layer<'a>, chrome: &'a Chrome, frame: &'a pickup::Assets, assets: &'a Assets) {
         let [x, y] = self.frame.position;
         pickup::draw_sysbox(layer, chrome, frame, [x, y, self.size[0], self.size[1]]);
+        let [footer_x, footer_y, footer_width, footer_height] = self.footer_box();
+        layer.sprites.push((&assets.footer, self.at([footer_x, footer_y]), [footer_width, footer_height]));
         layer.sprites.push((&assets.panel, self.at([PANEL[0], PANEL[1]]), [self.panel_width(), self.panel_height()]));
         self.bar().draw(layer, chrome);
     }
@@ -518,9 +535,9 @@ mod tests {
         // The bar at (257, 10) of the window, 13 wide and as tall as the panel: arrows 13 tall at its ends.
         let [up, down, _] = window.bar_boxes().unwrap();
         assert_eq!((up, down), ([457.0, 110.0, 13.0, 13.0], [457.0, 237.0, 13.0, 13.0]));
-        // The button at (234, 156) of the window, 42×20.
-        assert_eq!(window.button_box(), [434.0, 256.0, 42.0, 20.0]);
-        assert!(window.on_button([440.0, 260.0]) && !window.on_button([430.0, 260.0]));
+        // The button at (230, 152) of the window, 42×20, 8 px in from the corner.
+        assert_eq!(window.button_box(), [430.0, 252.0, 42.0, 20.0]);
+        assert!(window.on_button([440.0, 260.0]) && !window.on_button([426.0, 260.0]));
         // Lines 20 apart and 14 tall: rows 0 to 6 show from the panel's top, the 8th not at all.
         window.scroll = 0.0;
         assert_eq!(window.line_at(0.0, 14.0), Some([213.0, 110.0]));
@@ -531,6 +548,25 @@ mod tests {
         assert_eq!((window.line_at(20.0, 14.0), window.line_at(0.0, 14.0)), (Some([213.0, 100.0]), None));
         assert_eq!(cut([213.0, 100.0, 50.0, 14.0], window.panel_box()), Some([213.0, 110.0, 50.0, 4.0]));
         assert_eq!(cut([213.0, 80.0, 50.0, 14.0], window.panel_box()), None);
+    }
+
+    #[test]
+    fn panel_text_and_button_stay_inside_the_window() {
+        assert!(PANEL[0] + PANEL[2] <= SIZE[0]);
+        assert!(PANEL[1] + PANEL[3] <= SIZE[1]);
+        // Text ends 8 px short of the scrollbar, not short of the panel.
+        assert_eq!(TEXT_AT[0] + WRAP_WIDTH, SCROLLBAR[0] - 8.0);
+        assert_eq!(SayWindow::default().wrap_width(), WRAP_WIDTH);
+        assert!(TEXT_AT[1] >= PANEL[1] && TEXT_AT[1] < PANEL[1] + PANEL[3]);
+        assert_eq!(BUTTON_AT[0] + BUTTON[0], SIZE[0] - 8.0);
+        assert_eq!(BUTTON_AT[1] + BUTTON[1], SIZE[1] - 8.0);
+        assert!(BUTTON_AT[1] >= PANEL[1] + PANEL[3]);
+        // The opaque footer fills from the panel's bottom to the frame's bottom edge, inside its side
+        // edges, so no translucent strip shows under the panel; the button sits over it.
+        let mut window = SayWindow::default();
+        assert_eq!(window.footer_box(), [14.0, 150.0, 252.0, 16.0]);
+        window.resize(400, 240);
+        assert_eq!(window.footer_box(), [14.0, 210.0, 372.0, 16.0]);
     }
 
     #[test]
@@ -647,10 +683,10 @@ mod tests {
         let mut window = SayWindow::default();
         window.resize(400, 240);
         assert_eq!(window.size(), [400.0, 240.0]);
-        // The text still breaks at 215 px.
-        assert_eq!(window.wrap_width(), WRAP_WIDTH);
-        // The button stays 4 px in from the right and the bottom.
-        assert_eq!(window.button_box(), [window.frame.position[0] + 400.0 - 46.0, window.frame.position[1] + 240.0 - 24.0, 42.0, 20.0]);
+        // The text breaks across the wider panel: 380 - 24.
+        assert_eq!(window.wrap_width(), 356.0);
+        // The button stays 8 px in from the right and the bottom.
+        assert_eq!(window.button_box(), [window.frame.position[0] + 400.0 - 50.0, window.frame.position[1] + 240.0 - 28.0, 42.0, 20.0]);
         // A 0 axis is the default, and nothing shrinks under 280×180.
         window.resize(0, 10);
         assert_eq!(window.size(), SIZE);

@@ -12,7 +12,10 @@ use crate::window::{Chrome, Frame, ScrollBar, Thumb};
 use crate::{Layer, UI, contains, pickup};
 
 pub const WIDTH: f32 = 280.0;
-/// Where it first opens, at every screen size (20 px under the say window's first place); then where it was left.
+/// Where it first opened on the classic canvas (20 px under the say
+/// window's classic place), kept for the layout tests; a new window
+/// opens at `frame_at` for its screen, then stays where it was left.
+#[cfg(test)]
 pub const DEFAULT_POSITION: [f32; 2] = [200.0, 300.0];
 /// Up to this many items the window is its smallest; each item more adds a row up to MAX_ROWS, then the list scrolls.
 const MIN_ROWS: usize = 4;
@@ -38,13 +41,6 @@ const BUTTON: [f32; 2] = [42.0, 20.0];
 const WHEEL_ROWS: i64 = 3;
 /// A second press on the same row this soon, the pointer not moved, picks it.
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
-
-/// The window's place, kept with the other windows.
-pub fn frame() -> Frame {
-    let mut frame = Frame::new(DEFAULT_POSITION, WIDTH);
-    frame.open = true;
-    frame
-}
 
 /// The window's first place on a `screen`: under the say window's first
 /// place there, so dialog and menu open as one group at any resolution
@@ -289,6 +285,19 @@ fn item_lines(items: &[String], font: &Font, width: f32) -> crate::iteminfo::Col
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The kept frame at its classic place, as the layout tests assume.
+    fn frame() -> Frame {
+        let mut frame = Frame::new(DEFAULT_POSITION, WIDTH);
+        frame.open = true;
+        frame
+    }
+
+    #[test]
+    fn first_opens_under_the_say_window_on_any_screen() {
+        assert_eq!(frame_at([1024.0, 768.0]).position, [372.0, 300.0]);
+        assert_eq!(frame_at([1920.0, 1080.0]).position, [820.0, 300.0]);
+    }
 
     #[test]
     fn the_list_is_grey_and_the_band_is_the_chips_colour() {

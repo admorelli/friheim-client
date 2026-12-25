@@ -4587,8 +4587,8 @@ fn wrap_linked(font: &text::Font, text: &str, width: f32) -> links::LinkedLines 
     wrap_linked_by(font, text, width, false, links::Target::color)
 }
 
-/// `wrap_linked`, breaking between words or (`by_char`, as NPC text does) wherever the next character would pass
-/// `width`, links in `color_of` theirs.
+/// `wrap_linked`, breaking between words (NPC text included: a word that fits a line is never split) or
+/// (`by_char`) wherever the next character would pass `width`, links in `color_of` theirs.
 fn wrap_linked_by(font: &text::Font, text: &str, width: f32, by_char: bool, color_of: fn(&links::Target) -> [u8; 3]) -> links::LinkedLines {
     let mut wrapped: links::LinkedLines = vec![Vec::new()];
     let mut line_width = 0.0;
@@ -4624,6 +4624,7 @@ fn wrap_linked_by(font: &text::Font, text: &str, width: f32, by_char: bool, colo
 fn wrap_plain(font: &text::Font, text: &str, width: f32, used: f32, color: &mut [u8; 3], by_char: bool) -> iteminfo::ColoredLines {
     let mut lines: iteminfo::ColoredLines = vec![Vec::new()];
     let mut line_width = used;
+    let mut wrapped_line = false;
     let mut rest = text;
     while !rest.is_empty() {
         if let Some(code) =
@@ -4638,14 +4639,21 @@ fn wrap_plain(font: &text::Font, text: &str, width: f32, used: f32, color: &mut 
         // A letter goes with the marks on it; a word ends at a space, a colour code or, in Thai, the next letter.
         let first = text::cluster_len(rest);
         let word_end = rest[first..].find([' ', '^']).map_or(rest.len(), |index| index + first);
-        let end = if by_char { char_unit(rest, first) } else { next_break(rest, first, word_end) };
+        let mut end = if by_char { char_unit(rest, first) } else { next_break(rest, first, word_end) };
+        // A word wider than a whole line (a URL, a long name) has nowhere to move to: only then does it
+        // break between characters, instead of running past the panel.
+        if !by_char && font.width(rest[..end].trim_start()) > width {
+            end = char_unit(rest, first);
+        }
         let word = &rest[..end];
         let word_width = font.width(word);
         if line_width + word_width > width && line_width > 0.0 {
             lines.push(Vec::new());
             line_width = 0.0;
+            wrapped_line = true;
         }
-        let word = if line_width == 0.0 && !by_char { word.trim_start() } else { word };
+        // The space a wrapped word carried goes; a first line's own leading spaces stay.
+        let word = if wrapped_line && line_width == 0.0 && !by_char { word.trim_start() } else { word };
         let line = lines.last_mut().unwrap();
         // Characters of one colour make one piece.
         match line.last_mut() {
@@ -8019,17 +8027,33 @@ mod tests {
     }
 
     #[test]
-    fn breaks_npc_text_mid_word() {
+    fn breaks_npc_text_between_words() {
         let font = Font::load();
-        // Room for "Hello wor": the word breaks there, its colour carried onto the next line.
+        // Room for "Hello wor": "world" still moves down whole, its colour carried onto the next line.
         let width = font.width("Hello wor") + 0.5;
-        let lines = wrap_linked_by(&font, "^0000FFHello world^000000 again", width, true, links::Target::npc_color);
+        let lines = wrap_linked_by(&font, "^0000FFHello world^000000 again", width, false, links::Target::npc_color);
         let text: Vec<Vec<([u8; 3], &str)>> = lines.iter().map(|pieces| pieces.iter().map(|(color, piece, _)| (*color, piece.as_str())).collect()).collect();
-        assert_eq!(text[0], [([0, 0, 0xFF], "Hello wor")]);
-        assert_eq!(text[1][0], ([0, 0, 0xFF], "ld"));
-        assert_eq!(text[1][1].0, [0, 0, 0]);
-        // Between words it would have moved "world" down whole.
-        assert_eq!(wrap_linked(&font, "Hello world", width)[0].iter().map(|(_, piece, _)| piece.as_str()).collect::<String>(), "Hello");
+        assert_eq!(text[0], [([0, 0, 0xFF], "Hello")]);
+        assert_eq!(text[1], [([0, 0, 0xFF], "world")]);
+        assert_eq!(text[2], [([0, 0, 0], "again")]);
+        // The Sailor's lines at the dialog's width: whole words, every line inside the wrap width.
+        let sailor = "These Porings stole my materials to repair the ship. Can you help me to get them back?";
+        let lines = wrap_linked_by(&font, sailor, npc_say::WRAP_WIDTH, false, links::Target::npc_color);
+        let rows: Vec<String> = lines.iter().map(|pieces| pieces.iter().map(|(_, piece, _)| piece.as_str()).collect()).collect();
+        assert!(rows.iter().all(|row| font.width(row) <= npc_say::WRAP_WIDTH), "{rows:?}");
+        assert_eq!(rows.join(" "), sailor);
+        assert!(rows.iter().all(|row| !row.starts_with(' ')), "{rows:?}");
+    }
+
+    #[test]
+    fn a_word_wider_than_the_line_breaks_between_characters() {
+        let font = Font::load();
+        let word = "supercalifragilisticexpialidocious";
+        let width = font.width("supercalifragi");
+        let lines = wrap_linked_by(&font, &format!("a {word} b"), width, false, links::Target::npc_color);
+        let rows: Vec<String> = lines.iter().map(|pieces| pieces.iter().map(|(_, piece, _)| piece.as_str()).collect()).collect();
+        assert!(rows.iter().all(|row| font.width(row) <= width), "{rows:?}");
+        assert_eq!(rows.join("").replace(' ', ""), format!("a{word}b"));
     }
 
     #[test]
@@ -8037,7 +8061,7 @@ mod tests {
         let font = Font::load();
         let text = npc_say::picture_runs("^i[501]ab^i[502]");
         let shape = |width: f32| -> Vec<Vec<String>> {
-            let lines = wrap_linked_by(&font, &text, width, true, links::Target::npc_color);
+            let lines = wrap_linked_by(&font, &text, width, false, links::Target::npc_color);
             let name = |(_, piece, item): &([u8; 3], String, Option<links::Target>)| match item {
                 Some(links::Target::Picture(id)) => id.to_string(),
                 _ => piece.clone(),
@@ -8048,8 +8072,8 @@ mod tests {
         // Room for all of it: one line. A pixel short: the second picture goes down whole.
         assert_eq!(shape(2.0 * npc_say::PICTURE + letters), [["501", "ab", "502"]]);
         assert_eq!(shape(2.0 * npc_say::PICTURE + letters - 1.0), [vec!["501", "ab"], vec!["502"]]);
-        // The text after a picture starts where the picture ends.
-        assert_eq!(shape(npc_say::PICTURE + font.width("a") + 0.5), [vec!["501", "a"], vec!["b", "502"]]);
+        // The text after a picture starts where the picture ends; "ab" is one word and moves down whole.
+        assert_eq!(shape(npc_say::PICTURE + font.width("a") + 0.5), [vec!["501"], vec!["ab"], vec!["502"]]);
     }
 
     #[test]

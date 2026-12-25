@@ -206,6 +206,18 @@ mod tests {
     }
 
     #[test]
+    fn field_typed_text_and_ok_stay_inside_the_box() {
+        for (size, field_width, ok) in [(TEXT_SIZE, TEXT_FIELD, TEXT_OK), (NUMBER_SIZE, NUMBER_FIELD, NUMBER_OK)] {
+            assert!(FIELD_AT[0] + field_width <= size[0]);
+            assert!(FIELD_AT[1] + FIELD_HEIGHT <= size[1]);
+            assert!(FIELD_AT[0] + TYPED_AT[0] < FIELD_AT[0] + field_width);
+            assert!(FIELD_AT[1] + TYPED_AT[1] < FIELD_AT[1] + FIELD_HEIGHT);
+            assert!(ok[0] + OK_SIZE[0] <= size[0]);
+            assert!(ok[1] + OK_SIZE[1] <= size[1]);
+        }
+    }
+
+    #[test]
     fn dragged_by_any_part_but_the_field_and_ok() {
         let mut input = Input::new(false);
         let at = |local: [f32; 2]| offset(input.frame.position, local);
