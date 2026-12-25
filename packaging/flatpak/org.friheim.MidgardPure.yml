@@ -1,0 +1,27 @@
+app-id: org.friheim.MidgardPure
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+command: friheim-client
+finish-args:
+  - --share=network
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --filesystem=home
+modules:
+  - name: friheim-client
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 rustnarok-client /app/bin/friheim-client
+      - install -Dm644 org.friheim.MidgardPure.desktop /app/share/applications/org.friheim.MidgardPure.desktop
+      - install -Dm644 icon.png /app/share/icons/hicolor/256x256/apps/org.friheim.MidgardPure.png
+    sources:
+      - type: file
+        path: rustnarok-client
+      - type: file
+        path: org.friheim.MidgardPure.desktop
+      - type: file
+        path: icon.png

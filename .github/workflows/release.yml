@@ -1,6 +1,4 @@
-# Builds the macOS (Apple Silicon), Linux and Windows clients when a version tag is pushed, and attaches them to that tag's
-# GitHub release. Run it by hand (Actions > Release > Run workflow) to attach to a tag that already has a release. No game
-# data: the archives hold the client (the macOS one as Ragnarok.app, from tools/bundle.sh), the licenses and the README.
+# Friheim player downloads: Linux Flatpak + AppImage, Windows zip, macOS dmg. No game data is included.
 name: Release
 on:
   push:
@@ -33,7 +31,7 @@ jobs:
           ref: ${{ inputs.tag || github.ref_name }}
       # ALSA for the sound (cpal), as in ci.yml.
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config flatpak flatpak-builder imagemagick
       # The nightly rust-toolchain.toml pins.
       - run: rustup toolchain install --profile minimal
       - uses: Swatinem/rust-cache@v2
@@ -43,23 +41,43 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          dir="rustnarok-client-${TAG#v}-${{ matrix.name }}"
+          version="${TAG#v}"
           if [ "$RUNNER_OS" = macOS ]; then
             tools/bundle.sh "$PWD"
-            ditto -c -k --keepParent Ragnarok.app "Ragnarok-${TAG#v}-${{ matrix.name }}.zip"
-            echo "FILE=Ragnarok-${TAG#v}-${{ matrix.name }}.zip" >> "$GITHUB_ENV"
+            rm -rf Friheim.app dmg-root
+            mv Ragnarok.app Friheim.app
+            mkdir dmg-root
+            cp -R Friheim.app dmg-root/
+            ln -s /Applications dmg-root/Applications
+            hdiutil create -volname "Friheim — Midgard Pure" -srcfolder dmg-root -ov -format UDZO "Friheim-${version}-macos-arm64.dmg"
+            echo "FILES=Friheim-${version}-macos-arm64.dmg" >> "$GITHUB_ENV"
             exit 0
           fi
-          mkdir "$dir"
-          cp LICENSE-MIT LICENSE-APACHE README.md THIRD_PARTY_NOTICES.md "$dir"
           if [ "$RUNNER_OS" = Windows ]; then
-            cp target/release/rustnarok-client.exe "$dir"
+            dir="Friheim-${version}-windows-x86_64"
+            mkdir "$dir"
+            cp LICENSE-MIT LICENSE-APACHE README.md THIRD_PARTY_NOTICES.md "$dir"
+            cp target/release/rustnarok-client.exe "$dir/Friheim.exe"
             7z a "$dir.zip" "$dir"
-            echo "FILE=$dir.zip" >> "$GITHUB_ENV"
-          else
-            cp target/release/rustnarok-client "$dir"
-            tar czf "$dir.tar.gz" "$dir"
-            echo "FILE=$dir.tar.gz" >> "$GITHUB_ENV"
+            echo "FILES=$dir.zip" >> "$GITHUB_ENV"
+            exit 0
           fi
-      - run: gh release upload "$TAG" "$FILE" --clobber
+          # Linux: Flatpak bundle + AppImage. No tar.gz player download.
+          cp target/release/rustnarok-client packaging/flatpak/rustnarok-client
+          cp assets/icon.png packaging/flatpak/icon.png
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak-builder --user --install-deps-from=flathub --repo=flatpak-repo --force-clean flatpak-build packaging/flatpak/org.friheim.MidgardPure.yml
+          flatpak build-bundle flatpak-repo "Friheim-${version}-linux-x86_64.flatpak" org.friheim.MidgardPure
+          mkdir -p Friheim.AppDir/usr/bin Friheim.AppDir/usr/share/applications Friheim.AppDir/usr/share/icons/hicolor/256x256/apps
+          cp target/release/rustnarok-client Friheim.AppDir/usr/bin/friheim-client
+          cp packaging/flatpak/org.friheim.MidgardPure.desktop Friheim.AppDir/org.friheim.MidgardPure.desktop
+          cp packaging/flatpak/org.friheim.MidgardPure.desktop Friheim.AppDir/usr/share/applications/
+          cp assets/icon.png Friheim.AppDir/org.friheim.MidgardPure.png
+          cp assets/icon.png Friheim.AppDir/usr/share/icons/hicolor/256x256/apps/org.friheim.MidgardPure.png
+          ln -sf usr/bin/friheim-client Friheim.AppDir/AppRun
+          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          ARCH=x86_64 ./appimagetool --appimage-extract-and-run Friheim.AppDir "Friheim-${version}-linux-x86_64.AppImage"
+          echo "FILES=Friheim-${version}-linux-x86_64.flatpak Friheim-${version}-linux-x86_64.AppImage" >> "$GITHUB_ENV"
+      - run: gh release upload "$TAG" $FILES --clobber
         shell: bash

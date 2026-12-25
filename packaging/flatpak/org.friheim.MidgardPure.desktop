@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Friheim — Midgard Pure
+Comment=Free, no pay-to-win Ragnarok Renewal client
+Exec=friheim-client
+Icon=org.friheim.MidgardPure
+Categories=Game;RolePlaying;
+Terminal=false
