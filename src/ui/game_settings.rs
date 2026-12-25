@@ -124,11 +124,13 @@ const SIZE_ROW: usize = EXTRA_ROWS.len();
 const SIZE_TITLE: &str = "UI size";
 const FONT_ROW: usize = SIZE_ROW + 1;
 const FONT_TITLE: &str = "Font";
+const BACKGROUND_ROW: usize = FONT_ROW + 1;
+const BACKGROUND_TITLE: &str = "Login background";
 /// The Extras page's rows (the switches, the UI size and the font), the 14 its page shows from the one scrolled to, and
 /// its scroll bar at the page's right inside the outline. The bar shows (`ScrollBar` draws nothing while every row
 /// fits) once there are more rows than that; then the descriptions and the value rows' arrows end the bar's width sooner
 /// than the Effect page's, so keep the descriptions short.
-const EXTRA_LINES: usize = FONT_ROW + 1;
+const EXTRA_LINES: usize = BACKGROUND_ROW + 1;
 const EXTRA_SHOWN: usize = 14;
 const BAR_X: f32 = SIZE[0] - 1.0 - ScrollBar::WIDTH;
 const EXTRA_TEXT_WIDTH: f32 = if EXTRA_LINES > EXTRA_SHOWN { ROW_TEXT_WIDTH - ScrollBar::WIDTH } else { ROW_TEXT_WIDTH };
@@ -200,6 +202,8 @@ pub enum Hit {
     Bar,
     /// The font row's left (-1) or right (1) arrow.
     Font(isize),
+    /// The login background row's left (-1) or right (1) arrow.
+    Background(isize),
     /// The UI size row's left (-1, smaller) or right (1, bigger) arrow.
     Size(isize),
     /// The skin's combo box, which opens and shuts its list, and a row of the open list (0 the basic look, then the
@@ -322,6 +326,7 @@ impl GameSettings {
                 match row {
                     Some((line, SIZE_ROW)) => arrow(line).map_or(Hit::Window, Hit::Size),
                     Some((line, FONT_ROW)) => arrow(line).map_or(Hit::Window, Hit::Font),
+                    Some((line, BACKGROUND_ROW)) => arrow(line).map_or(Hit::Window, Hit::Background),
                     Some((_, row)) if x < ROW_TITLE => Hit::Switch(row),
                     _ => Hit::Window,
                 }
@@ -420,7 +425,7 @@ impl GameSettings {
                 None
             }
             Hit::Skin(row) => {
-                graphics.skin = self.row_name(row, "").to_owned();
+                graphics.skin = self.row_name(row, options::BASIC_SKIN).to_owned();
                 Some(Action::Graphics)
             }
             Hit::Close | Hit::CloseButton => {
@@ -469,6 +474,11 @@ impl GameSettings {
             }
             Hit::Font(by) => {
                 graphics.font = text::stepped(text::choices(), &graphics.font, by).to_owned();
+                Some(Action::Graphics)
+            }
+            // Takes effect at the next launch, when the background texture loads.
+            Hit::Background(by) => {
+                graphics.login_background = (i32::from(graphics.login_background) + by as i32).rem_euclid(3) as u8;
                 Some(Action::Graphics)
             }
             // Picking a size turns the UI scale on: off, no size shows.
@@ -543,6 +553,7 @@ impl GameSettings {
                     let names = match row {
                         SIZE_ROW => ["ui_size_less", "ui_size_more"],
                         FONT_ROW => ["font_less", "font_more"],
+                        BACKGROUND_ROW => ["background_less", "background_more"],
                         _ => {
                             boxes.push((format!("switch:{row}"), place([SWITCH[0], top + SWITCH[1]], [20.0, 15.0])));
                             continue;
@@ -667,6 +678,7 @@ impl GameSettings {
                     let values = [
                         (SIZE_ROW, SIZE_TITLE, size_label(graphics.ui_size)),
                         (FONT_ROW, FONT_TITLE, choices[text::index_of(choices, &graphics.font)].name.clone()),
+                        (BACKGROUND_ROW, BACKGROUND_TITLE, options::LOGIN_BACKGROUNDS[usize::from(graphics.login_background.min(2))].to_owned()),
                     ];
                     for (row, title, value) in values {
                         let Some(&(line, _)) = lines.iter().find(|&&(_, shown)| shown == row) else { continue };
@@ -1024,7 +1036,7 @@ mod tests {
     }
 
     /// Basic's skin box opens a list of the basic look then the skins (the folders in `Skin`, by name); a row picks
-    /// one, any click shuts the list, and Reset puts the basic look back.
+    /// one, any click shuts the list, and Reset puts the Friheim skin back.
     #[test]
     fn the_skin_box_lists_the_skins_and_picks_one() {
         let root = std::env::temp_dir().join(format!("rustnarok-skins-{}", std::process::id()));
@@ -1040,7 +1052,7 @@ mod tests {
         let mut window = GameSettings::new([1024.0, 768.0], false);
         window.skins = (1..=6).map(|n| format!("skin {n}")).collect();
         let (mut sound, mut graphics) = (Settings::default(), GraphicsSettings::default());
-        assert_eq!(graphics.skin, "", "the basic look at first");
+        assert_eq!(graphics.skin, "Friheim", "the Friheim skin at first");
         let corner = window.frame.position;
         let at = |local: [f32; 2]| [corner[0] + local[0], corner[1] + local[1]];
         let [x, y] = [COMBO[0] + DROP[0] + 5.0, PAGE_TOP + COMBO[1] + 5.0];
@@ -1070,10 +1082,10 @@ mod tests {
         assert_eq!(window.hit(at([x, y + LIST_ROW])), Some(Hit::Window));
         window.click(Hit::SkinBox, &mut sound, &mut graphics);
         window.click(Hit::Skin(0), &mut sound, &mut graphics);
-        assert_eq!(graphics.skin, "", "the basic look again");
+        assert_eq!(graphics.skin, options::BASIC_SKIN, "the basic look again, saved explicitly");
         graphics.skin = "skin 1".into();
         reset(&mut sound, &mut graphics);
-        assert_eq!(graphics.skin, "");
+        assert_eq!(graphics.skin, "Friheim", "Reset puts the Friheim skin back");
         // Only on Basic.
         window.click(Hit::Tab(EFFECT), &mut sound, &mut graphics);
         assert_eq!(window.hit(at([x, y])), Some(Hit::Window));

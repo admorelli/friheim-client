@@ -212,6 +212,10 @@ impl Grf {
     /// many files were found.
     pub fn add_overlay(&mut self, root: &Path) -> usize {
         let before = self.overlay.len();
+        // Friheim's own cashemotion images stand in under every skin, the basic look included: the pinned data
+        // lacks them, so without this the classic look logs missing images. A loose data overlay still wins, and
+        // a picked skin wins over both.
+        walk(&root.join("Skin").join("Friheim").join("cashemotion"), &format!("{}cashemotion", SKINNED), &mut self.overlay);
         for (folder, prefix) in [("data", "data"), ("System", "system"), ("SystemEN", "system")] {
             walk(&root.join(folder), prefix, &mut self.overlay);
         }

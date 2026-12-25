@@ -13,6 +13,10 @@ const OUTLINE: [u8; 4] = [0xCE, 0xCE, 0xCE, 0xFF];
 /// The sizes the Extras' UI scale can be set to, the smallest interface first: the rows of the 4:3 screen the
 /// interface is as large as on, 1920×1440 down to the classic 1024×768 (`crate::canvas`).
 pub const UI_SIZES: [u16; 6] = [1440, 1200, 1050, 960, 864, 768];
+/// Friheim's own UI skin, the default look; the basic look is an explicit choice, saved as `BASIC_SKIN` so a
+/// legacy empty skin line (never chosen) migrates to Friheim instead of silently staying classic.
+pub const DEFAULT_SKIN: &str = "Friheim";
+pub const BASIC_SKIN: &str = "<Basic Skin>";
 
 /// The UI size `by` steps after `rows` (a bigger interface is a step up), stopping at the ends.
 pub fn ui_size_stepped(rows: u16, by: isize) -> u16 {
@@ -68,8 +72,29 @@ pub struct GraphicsSettings {
     pub ui_size: u16,
     /// The font the text is drawn in (Extras; `text::choices`), Tahoma at first.
     pub font: String,
-    /// The UI skin (Basic's Skin): a folder's name under `Skin`, empty for the basic look (at first).
+    /// The UI skin (Basic's Skin): a folder's name under `Skin`, `Friheim` at first, `BASIC_SKIN` for the basic look.
     pub skin: String,
+    /// Friheim login background (Extras): 0 alternates dawn/aurora each launch, 1 dawn, 2 aurora.
+    pub login_background: u8,
+}
+
+/// Login background choices (Extras), in stepping order.
+pub const LOGIN_BACKGROUNDS: [&str; 3] = ["Alternate", "Dawn peaks", "Aurora hall"];
+
+/// The background file for a launch: fixed choices win; Alternate flips `last` (1 dawn, 2 aurora).
+pub fn login_background_file(choice: u8, last: Option<u8>) -> (&'static str, u8) {
+    let shown = match choice {
+        1 => 1,
+        2 => 2,
+        _ => {
+            if last == Some(1) {
+                2
+            } else {
+                1
+            }
+        }
+    };
+    (if shown == 1 { "bgi_temp_a.bmp" } else { "bgi_temp_b.bmp" }, shown)
 }
 
 impl Default for GraphicsSettings {
@@ -101,7 +126,8 @@ impl Default for GraphicsSettings {
             navi_icons: 1,
             ui_size: 768,
             font: DEFAULT_FONT.into(),
-            skin: String::new(),
+            skin: DEFAULT_SKIN.into(),
+            login_background: 0,
         }
     }
 }
@@ -133,7 +159,8 @@ impl GraphicsSettings {
         // The switches, the UI size, the navigation's arrow set and the switches added after those (Start maximized the last), then the font's name and the skin's, each on a line
         // of its own. (A file from when a switch followed the size reads as the first set.)
         let mut lines = text.split('\n');
-        let (switches, font, skin) = (lines.next().unwrap_or(""), lines.next().unwrap_or(""), lines.next().unwrap_or(""));
+        let (switches, font, skin, background) =
+            (lines.next().unwrap_or(""), lines.next().unwrap_or(""), lines.next().unwrap_or(""), lines.next().unwrap_or(""));
         let mut words = switches.split_whitespace();
         let mut next = |default: bool| words.next().map_or(default, |value| value != "0");
         Self {
@@ -162,8 +189,10 @@ impl GraphicsSettings {
             wheel_target: words.next().is_some_and(|value| value != "0"),
             target_ring: words.next().is_some_and(|value| value != "0"),
             start_maximized: words.next().is_some_and(|value| value != "0"),
-            font: Some(font.trim()).filter(|font| !font.is_empty()).unwrap_or(DEFAULT_FONT).to_owned(),
-            skin: skin.trim_end_matches('\r').to_owned(),
+            // Legacy Tahoma migrates to the bundled Noto Sans (system Tahoma substitutes render jagged).
+            font: Some(font.trim()).filter(|font| !font.is_empty() && *font != "Tahoma").unwrap_or(DEFAULT_FONT).to_owned(),
+            skin: Some(skin.trim_end_matches('\r')).filter(|skin| !skin.is_empty()).unwrap_or(DEFAULT_SKIN).to_owned(),
+            login_background: background.trim().parse().ok().filter(|choice| *choice <= 2).unwrap_or(0),
         }
     }
 
@@ -198,7 +227,9 @@ impl GraphicsSettings {
             + "\n"
             + &self.font
             + "\n"
-            + &self.skin;
+            + &self.skin
+            + "\n"
+            + &self.login_background.to_string();
         let _ = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(path, text));
     }
 }
@@ -235,6 +266,15 @@ mod tests {
     }
 
     #[test]
+    fn login_background_alternates_and_fixed_choices_win() {
+        assert_eq!(login_background_file(0, None), ("bgi_temp_a.bmp", 1));
+        assert_eq!(login_background_file(0, Some(1)), ("bgi_temp_b.bmp", 2));
+        assert_eq!(login_background_file(0, Some(2)), ("bgi_temp_a.bmp", 1));
+        assert_eq!(login_background_file(1, Some(1)), ("bgi_temp_a.bmp", 1));
+        assert_eq!(login_background_file(2, Some(2)), ("bgi_temp_b.bmp", 2));
+    }
+
+    #[test]
     fn graphics_settings_round_trip() {
         let path = temp_settings("graphics");
         let _ = std::fs::remove_file(&path);
@@ -266,6 +306,7 @@ mod tests {
             ui_size: 960,
             font: "MS Gothic (Japan)".into(),
             skin: "Blue sky".into(),
+            login_background: 2,
         };
         settings.save_to(&path);
         assert_eq!(GraphicsSettings::load_from(&path), settings);

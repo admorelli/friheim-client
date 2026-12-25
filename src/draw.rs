@@ -85,7 +85,15 @@ impl App {
             self.grf.set_skin(&self.graphics.skin, &game_settings::skin_folder(&self.graphics.skin));
             self.icons.clear();
             if let Some(gpu) = &self.gpu {
-                self.assets = Some(Assets::load(gpu, &self.grf, &self.font, &self.messages));
+                // Keep this launch background on a skin reload; alternation happens once at startup.
+                let last = settings_path("login_background_last").and_then(|path| std::fs::read_to_string(path).ok()).and_then(|text| text.trim().parse().ok());
+                let background = match self.graphics.login_background {
+                    1 => "bgi_temp_a.bmp",
+                    2 => "bgi_temp_b.bmp",
+                    _ if last == Some(2) => "bgi_temp_b.bmp",
+                    _ => "bgi_temp_a.bmp",
+                };
+                self.assets = Some(Assets::load(gpu, &self.grf, &self.font, &self.messages, background));
             }
         }
         // The Extras' UI scale, switched or set to another size (or Reset), refits the canvas from this frame on: the

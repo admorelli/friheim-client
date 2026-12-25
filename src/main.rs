@@ -3292,7 +3292,7 @@ fn clock(share: f32, color: [u8; 4]) -> RgbaImage {
 }
 
 impl Assets {
-    fn load(gpu: &Gpu, grf: &Grf, font: &Font, messages: &[String]) -> Self {
+    fn load(gpu: &Gpu, grf: &Grf, font: &Font, messages: &[String], background: &str) -> Self {
         let login = format!("{UI}login_interface\\");
         let image = |path: String| gpu.load_texture(grf, &path, false);
         let button = |folder: &str, name: &str| ["", "_a", "_b"].map(|suffix| image(format!("{folder}{name}{suffix}.bmp")));
@@ -3302,7 +3302,9 @@ impl Assets {
             panic!("this game data has no login window (bg_login.tga or win_login.bmp): the client reads kRO's or iRO's data.grf");
         }
         Self {
-            background: gpu.load_texture(grf, &format!("{UI}bgi_temp.bmp"), true),
+            // Friheim: dawn/aurora login backgrounds alternate per launch (Extras can fix one);
+            // skins without the variant files fall back to bgi_temp.bmp in the GRF lookup.
+            background: gpu.load_texture(grf, &format!("{UI}{}", if grf.contains(&format!("{UI}{background}")) { background } else { "bgi_temp.bmp" }), true),
             login: image(format!("{login}{}", if picture { "bg_login.tga" } else { "win_login.bmp" })),
             login_layout: if picture { &PICTURE_LOGIN } else { &CLASSIC_LOGIN },
             save: if picture { ["checkbox_off", "checkbox_on"] } else { ["chk_saveoff", "chk_saveon"] }.map(|name| image(format!("{login}{name}.bmp"))),
@@ -5528,7 +5530,14 @@ impl ApplicationHandler<NetEvent> for App {
         if cfg!(windows) {
             gpu.window.set_visible(true);
         }
-        self.assets = Some(Assets::load(&gpu, &self.grf, &self.font, &self.messages));
+        let last_background =
+            settings_path("login_background_last").and_then(|path| std::fs::read_to_string(path).ok()).and_then(|text| text.trim().parse().ok());
+        let (background, shown) = options::login_background_file(self.graphics.login_background, last_background);
+        if let Some(path) = settings_path("login_background_last") {
+            let _ = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(path, shown.to_string()));
+        }
+        rustnarok_client::client_log!("Login background: {}", options::LOGIN_BACKGROUNDS[usize::from(shown)]);
+        self.assets = Some(Assets::load(&gpu, &self.grf, &self.font, &self.messages, background));
         self.gpu = Some(gpu);
 
         if let Some((id, password)) = std::env::var("RUSTNAROK_CLIENT_LOGIN").ok().as_deref().and_then(|login| login.split_once(':')) {
@@ -6000,6 +6009,16 @@ fn main() {
     // Before any table loads, as a Thai client's tables are in Thai; the login sets it again for the connection picked.
     let connections = rustnarok_client::clientinfo::load(&grf);
     set_langtype(connections.first());
+    let mut graphics = options::GraphicsSettings::load();
+    // Friheim is the default skin; the basic look only when explicitly picked. A saved skin no longer there
+    // falls back to Friheim when it is delivered, else to the basic look for this run (the saved choice stays,
+    // so a skin delivered later is picked up without touching settings).
+    if graphics.skin != options::BASIC_SKIN && !game_settings::skins().contains(&graphics.skin) {
+        graphics.skin = if game_settings::skins().iter().any(|skin| skin == options::DEFAULT_SKIN) { options::DEFAULT_SKIN.into() } else { String::new() };
+    }
+    let effective_skin = if graphics.skin == options::BASIC_SKIN { "" } else { &graphics.skin };
+    grf.set_skin(effective_skin, &game_settings::skin_folder(effective_skin));
+    rustnarok_client::client_log!("UI skin: {} ({} images)", if effective_skin.is_empty() { "basic" } else { effective_skin }, grf.skin_images());
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut event_loop = EventLoop::<NetEvent>::with_user_event();
     // A client driven over the control socket opens without taking the keyboard from the app in use.
