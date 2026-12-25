@@ -51,6 +51,9 @@ pub struct Texture {
     /// Where the image sits in the GPU texture it's bound with, in texture coordinates: left, top, width, height (the
     /// whole of it, 0 0 1 1, for an image with a texture of its own).
     rect: [f32; 4],
+    /// Text: its corner is snapped to a whole device pixel when drawn, so the rasterized glyphs land on the
+    /// pixel grid they were made for instead of straddling two columns (uneven, jagged stems).
+    snap: bool,
     /// Its place on an atlas page, given back when the last copy goes.
     _slot: Option<Rc<Slot>>,
 }
@@ -339,10 +342,14 @@ impl Gpu {
             *drawn = frame;
             return texture.clone();
         }
-        let scale = self.ui_scale();
+        // Rasterized at twice the screen scale and sampled linearly: fontdue does not hint, so 12px glyphs
+        // rasterized 1x and drawn with the nearest sampler at a fractional corner come out jagged, with stems
+        // a pixel wide here and two there. Supersampled, every stem keeps its weight wherever the line sits.
+        let scale = self.ui_scale() * 2.0;
         let image = if bold { font.render_bold(line, color, size * scale) } else { font.render_sized(line, color, size * scale) };
-        let mut texture = self.texture(&image, scale != 1.0);
+        let mut texture = self.texture(&image, true);
         texture.size = [image.width() as f32 / scale, image.height() as f32 / scale];
+        texture.snap = true;
         texts.insert(key, (texture.clone(), frame));
         texture
     }
@@ -396,7 +403,7 @@ impl Gpu {
             ],
         });
 
-        Texture { bind_group, size: [image.width() as f32, image.height() as f32], rect: [0.0, 0.0, 1.0, 1.0], _slot: None }
+        Texture { bind_group, size: [image.width() as f32, image.height() as f32], rect: [0.0, 0.0, 1.0, 1.0], snap: false, _slot: None }
     }
 
     /// A sprite frame, drawn with the nearest sampler: on an atlas page, or in a texture of its own when it's too big for
@@ -434,6 +441,7 @@ impl Gpu {
             bind_group: page.bind_group.clone(),
             size: [width, height],
             rect: [(x + 1) as f32 / side, (y + 1) as f32 / side, width / side, height / side],
+            snap: false,
             _slot: Some(Rc::new(Slot { page, id: allocation.id })),
         }
     }
@@ -605,6 +613,8 @@ impl Gpu {
             .enumerate()
             .flat_map(|(index, &(texture, [x, y], [w, h]))| {
                 let alpha = alphas.get(index).map_or(1.0, |shade| shade.0);
+                // Text corners go to whole device pixels (the viewport offset included), whatever the scale.
+                let [x, y] = if texture.snap { [((left + x * scale).round() - left) / scale, ((top + y * scale).round() - top) / scale] } else { [x, y] };
                 let corner = |dx: f32, dy: f32| Vertex { pixel: [snap(x + dx * w), snap(y + dy * h)], uv: texture.uv([dx, dy]), alpha };
                 [corner(0., 0.), corner(1., 0.), corner(0., 1.), corner(0., 1.), corner(1., 0.), corner(1., 1.)]
             })

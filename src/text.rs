@@ -4,7 +4,8 @@ use image::{Rgba, RgbaImage};
 
 /// The official client draws its UI text at 12px.
 pub const SIZE: f32 = 12.0;
-// ponytail: fontdue doesn't hint, so small text only reads well antialiased.
+// ponytail: fontdue doesn't hint, so small text only reads well antialiased, supersampled (render.rs) and with
+// its coverage lifted (below): unhinted 12px stems land between pixels and read thin and jagged otherwise.
 /// Set to false (thresholded coverage) once a hinted bitmap-friendly font like Gulim is in use.
 const ANTIALIAS: bool = true;
 
@@ -69,7 +70,9 @@ pub struct Choice {
     path: Option<String>,
 }
 
-pub const DEFAULT: &str = "Tahoma";
+/// The bundled face (Noto Sans, OFL: assets/fonts/OFL-1.1.txt): the system substitute for Tahoma is DejaVu Sans
+/// inside the launcher Flatpak, wide and jagged at 12px unhinted, so Friheim ships its own default.
+pub const DEFAULT: &str = "Friheim (Noto Sans)";
 
 /// The font each region's version of the game draws its text in (Thailand's Tahoma is the default), and the file it
 /// comes in; AppleGothic is macOS's own Korean face.
@@ -191,7 +194,15 @@ impl Font {
     /// no such choice.
     pub fn named(name: &str) -> Self {
         let chosen = choices().iter().find(|choice| choice.name == name).and_then(|choice| choice.path.clone());
-        let paths: Vec<String> = std::env::var("RUSTNAROK_CLIENT_FONT").into_iter().chain(chosen).chain(system_fonts()).collect();
+        let picked: Vec<String> = std::env::var("RUSTNAROK_CLIENT_FONT").into_iter().chain(chosen).collect();
+        if picked.is_empty() {
+            // The default: the bundled face, the system behind it for what it lacks (Hangul).
+            let first = fontdue::Font::from_bytes(include_bytes!("../assets/fonts/NotoSans-Regular.ttf") as &[u8], fontdue::FontSettings::default())
+                .expect("bundled font");
+            let fallbacks = system_fonts().into_iter().map(|path| Fallback { path, font: std::sync::OnceLock::new() }).collect();
+            return Self { first, fallbacks, name: name.to_owned() };
+        }
+        let paths: Vec<String> = picked.into_iter().chain(system_fonts()).collect();
         Self { name: name.to_owned(), ..Self::from_paths(&paths) }
     }
 
@@ -283,7 +294,9 @@ impl Font {
             let top = (ascent - metrics.height as i32 - metrics.ymin - raise).max(0);
             for (index, &value) in coverage.iter().enumerate() {
                 let alpha = if ANTIALIAS {
-                    value
+                    // Coverage lifted towards opaque (a^0.75): an unhinted stem split over two pixels keeps
+                    // the weight a hinted one would have, instead of washing out to grey.
+                    (255.0 * (f32::from(value) / 255.0).powf(0.75)).round() as u8
                 } else if value >= 128 {
                     255
                 } else {
@@ -328,14 +341,14 @@ mod tests {
         let system = ["/fonts/Arial.ttf".to_string(), "/fonts/Tahoma.ttf".into(), "/fonts/gulim.ttc".into(), "/fonts/Comic Sans MS.ttf".into()];
         let choices = super::choices_from(&game, &system);
         let names: Vec<&str> = choices.iter().map(|choice| choice.name.as_str()).collect();
-        assert_eq!(names, ["Tahoma", "Gulim (Korea)", "Arial (English)", "SCDream4"]);
-        assert_eq!(choices[0].path, None, "Tahoma is the system's");
+        assert_eq!(names, [super::DEFAULT, "Gulim (Korea)", "Arial (English)", "SCDream4"]);
+        assert_eq!(choices[0].path, None, "the default is bundled");
         assert_eq!(choices[1].path.as_deref(), Some("System/Font/GULIM.TTC"), "the game folder's copy first");
-        assert_eq!(super::stepped(&choices, "Tahoma", 1), "Gulim (Korea)");
-        assert_eq!(super::stepped(&choices, "Tahoma", -1), "SCDream4");
-        assert_eq!(super::stepped(&choices, "SCDream4", 1), "Tahoma");
+        assert_eq!(super::stepped(&choices, super::DEFAULT, 1), "Gulim (Korea)");
+        assert_eq!(super::stepped(&choices, super::DEFAULT, -1), "SCDream4");
+        assert_eq!(super::stepped(&choices, "SCDream4", 1), super::DEFAULT);
         assert_eq!(super::stepped(&choices, "Removed font", 1), "Gulim (Korea)", "an unknown name counts as Tahoma");
-        assert_eq!(super::stepped(&choices[..1], "Tahoma", 1), "Tahoma");
+        assert_eq!(super::stepped(&choices[..1], super::DEFAULT, 1), super::DEFAULT);
     }
 
     /// A picked font draws the text; a name with no font behind it draws in Tahoma.
@@ -429,5 +442,35 @@ mod thai_probe {
             }
         }
         out.save(out_path).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod legibility_probe {
+    /// PROBE_OUT=dir: the lines Allan called jagged, rasterized the old way (12px, plain coverage) and the new
+    /// (24px supersampled with lifted coverage, boxed back down to 12px as the linear sampler presents it).
+    #[test]
+    fn probe() {
+        let Ok(dir) = std::env::var("PROBE_OUT") else { return };
+        let font = super::Font::load();
+        let lines =
+            ["Basic Information", "AllfaTeste  Novice", "HP 45 / 45   100%", "Weight : 50 / 2030  Zeny : 0", "Status  1 +10  18 + 0  208", "Inventory  3/100"];
+        let mode = std::env::var("PROBE_MODE").unwrap_or_else(|_| "new".into());
+        for (name, size, old) in [("old", 12.0, true), ("new", 24.0, false)].into_iter().filter(|(name, ..)| *name == mode) {
+            let images: Vec<_> = lines.iter().map(|line| font.render_sized(line, [0, 0, 0], size)).collect();
+            let (w, h) = (images.iter().map(|i| i.width()).max().unwrap(), images.iter().map(|i| i.height()).sum::<u32>());
+            let mut out = image::RgbaImage::from_pixel(w, h, image::Rgba([255, 255, 255, 255]));
+            let mut y = 0;
+            for image in &images {
+                for (x, dy, pixel) in image.enumerate_pixels() {
+                    let a = f32::from(pixel.0[3]) / 255.0;
+                    let a = if old { a.powf(1.0 / 0.75) } else { a };
+                    let v = (255.0 * (1.0 - a)).round() as u8;
+                    out.put_pixel(x, y + dy, image::Rgba([v, v, v, 255]));
+                }
+                y += image.height();
+            }
+            out.save(format!("{dir}/text-{name}.png")).unwrap();
+        }
     }
 }
