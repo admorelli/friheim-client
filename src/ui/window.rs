@@ -12,7 +12,7 @@ pub const TITLE_HEIGHT: f32 = 17.0;
 pub const BUTTON_SIZE: [f32; 2] = [11.0, 11.0];
 const BASE_BUTTON: [f32; 2] = [3.0, 3.0];
 const TITLE_TEXT: [f32; 2] = [17.0, 1.0];
-const BORDER: [u8; 4] = [0xCC, 0xCC, 0xCC, 0xFF];
+const BORDER: [u8; 4] = [0xCC, 0xCC, 0xCC, 0xF2];
 const TOOLTIP: [u8; 4] = [0, 0, 0, 0x88];
 
 /// Bitmaps every window uses, all from data.grf.
@@ -74,7 +74,7 @@ impl Chrome {
         Self {
             title: ["left", "mid", "right"].map(|part| image(format!("{basic}titlebar_{part}.bmp"))),
             buttons: ["base", "mini", "close"].map(|name| ["off", "on"].map(|state| image(format!("{basic}sys_{name}_{state}.bmp")))),
-            white: gpu.solid([255; 4]),
+            white: gpu.solid([255, 255, 255, 102]), // Friheim: plain panel bodies match translucent panel backgrounds.
             border: gpu.solid(BORDER),
             caret: gpu.solid([0x40, 0x40, 0x40, 0xFF]),
             selection: gpu.solid([0xA8, 0xC8, 0xF0, 0xFF]),

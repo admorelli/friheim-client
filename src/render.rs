@@ -700,7 +700,61 @@ pub fn load_image(grf: &Grf, path: &str) -> Result<RgbaImage, String> {
         std::io::ErrorKind::NotFound => format!("{path}: not in the game data"),
         _ => format!("{path}: {error}"),
     })?;
-    Ok(key_out(decode_image(path, &bytes).map_err(|error| format!("{path}: {error}"))?.to_rgba8()))
+    Ok(translucent_panel(path, key_out(decode_image(path, &bytes).map_err(|error| format!("{path}: {error}"))?.to_rgba8())))
+}
+
+/// Friheim panel backgrounds are drawn at this opacity (40%): the game
+/// shows through, while title bars, separately drawn text, buttons and
+/// icons stay opaque. Dark baked-in labels on a light panel keep their
+/// full alpha.
+const PANEL_ALPHA: u16 = 102;
+
+fn is_panel_background(path: &str) -> bool {
+    let path = path.to_lowercase().replace('/', "\\");
+    let name = path.rsplit('\\').next().unwrap_or(&path);
+    // Full-screen backdrops are scenery, not panels. Title bars are
+    // independent chrome and stay fully opaque over translucent bodies.
+    if name.starts_with("titlebar_") {
+        return false;
+    }
+    if name.starts_with("bgi_temp") || name.starts_with("bg_back") || name.starts_with("bg_login") || name == "anibackground.bmp" {
+        return false;
+    }
+    name.starts_with("bg_")
+        || name.contains("_bg.")
+        || name.contains("_bg_")
+        || name.contains("background")
+        || [
+            "btnbar_",
+            "basewin",
+            "equipwin",
+            "itemwin_mid",
+            "chatwin",
+            "win_login",
+            "win_service",
+            "win_msgbox",
+            "img_info",
+            "img_partymini",
+            "dialog_bg",
+            "field_name_bg",
+        ]
+        .iter()
+        .any(|part| name.contains(part))
+}
+
+fn translucent_panel(path: &str, mut image: RgbaImage) -> RgbaImage {
+    if !is_panel_background(path) {
+        return image;
+    }
+    let luminance = |pixel: &image::Rgba<u8>| (u32::from(pixel.0[0]) * 299 + u32::from(pixel.0[1]) * 587 + u32::from(pixel.0[2]) * 114) / 1000;
+    let (sum, count) = image.pixels().filter(|pixel| pixel.0[3] > 0).fold((0u64, 0u64), |(sum, count), pixel| (sum + u64::from(luminance(pixel)), count + 1));
+    let dark_panel = count > 0 && sum / count < 128;
+    for pixel in image.pixels_mut() {
+        if pixel.0[3] > 0 && (dark_panel || luminance(pixel) >= 96) {
+            pixel.0[3] = (u16::from(pixel.0[3]) * PANEL_ALPHA / 255) as u8;
+        }
+    }
+    image
 }
 
 /// Decodes an image file of the data by its contents, or, for TGA, which has no magic number to recognize it by, by
@@ -781,6 +835,17 @@ mod tests {
         let tga = [0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 24, 0, 0x30, 0x20, 0x10];
         assert_eq!(super::decode_image("texture\\hero\\hero07.TGA", &tga).unwrap().to_rgba8().get_pixel(0, 0).0, [0x10, 0x20, 0x30, 255]);
         assert!(super::decode_image("hero07.bmp", &tga).is_err());
+    }
+
+    #[test]
+    fn panel_backgrounds_are_translucent_but_labels_and_backdrops_are_not() {
+        let image = image::RgbaImage::from_fn(3, 1, |x, _| image::Rgba([[244, 247, 251, 255], [27, 42, 74, 255], [255, 0, 255, 0]][x as usize]));
+        let panel = super::translucent_panel("basic_interface\\basewin_bg2.bmp", image.clone());
+        assert_eq!(panel.get_pixel(0, 0).0[3], 102, "light panel fill shows the game through");
+        assert_eq!(panel.get_pixel(1, 0).0[3], 255, "dark baked label stays opaque");
+        assert_eq!(panel.get_pixel(2, 0).0[3], 0, "magenta key stays transparent");
+        assert_eq!(super::translucent_panel("bgi_temp_a.bmp", image.clone()).get_pixel(0, 0).0[3], 255, "login backdrop is scenery");
+        assert_eq!(super::translucent_panel("basic_interface\\btn_ok.bmp", image).get_pixel(0, 0).0[3], 255, "buttons stay opaque");
     }
 
     #[test]
