@@ -728,7 +728,7 @@ fn is_panel_background(path: &str) -> bool {
             "btnbar_",
             "basewin",
             "equipwin",
-            "itemwin_mid",
+            "itemwin_",
             "chatwin",
             "win_login",
             "win_service",
@@ -842,6 +842,11 @@ mod tests {
         let image = image::RgbaImage::from_fn(3, 1, |x, _| image::Rgba([[244, 247, 251, 255], [27, 42, 74, 255], [255, 0, 255, 0]][x as usize]));
         let panel = super::translucent_panel("basic_interface\\basewin_bg2.bmp", image.clone());
         assert_eq!(panel.get_pixel(0, 0).0[3], 102, "light panel fill shows the game through");
+        assert_eq!(
+            super::translucent_panel("basic_interface\\itemwin_right.bmp", image.clone()).get_pixel(0, 0).0[3],
+            102,
+            "inventory side pieces match its cells"
+        );
         assert_eq!(panel.get_pixel(1, 0).0[3], 255, "dark baked label stays opaque");
         assert_eq!(panel.get_pixel(2, 0).0[3], 0, "magenta key stays transparent");
         assert_eq!(super::translucent_panel("bgi_temp_a.bmp", image.clone()).get_pixel(0, 0).0[3], 255, "login backdrop is scenery");

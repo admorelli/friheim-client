@@ -52,30 +52,42 @@ const DEFAULT_POSITION: [f32; 2] = [0.0, 172.0];
 /// Where it first opens, and the size it asks for then.
 const INVENTORY_POSITION: [f32; 2] = [0.0, 120.0];
 const INVENTORY_SIZE: [f32; 2] = [280.0, 120.0];
-/// The first cell's corner, and the width right of the cells: 40 + 32·columns + 16 wide.
-const CELLS_AT: [f32; 2] = [40.0, TITLE_HEIGHT];
-const CELLS_RIGHT: f32 = 16.0;
+/// The first cell's corner, and the width right of the cells: 32 + 32·columns + 24 wide, so the
+/// window keeps its 248/280/312 widths without a blank column between the tab strip and the cells.
+const CELLS_AT: [f32; 2] = [32.0, TITLE_HEIGHT];
+const CELLS_RIGHT: f32 = 24.0;
 /// The footer, and the title and footer together.
 const INVENTORY_FOOTER: f32 = 21.0;
 const CHROME_HEIGHT: f32 = TITLE_HEIGHT + INVENTORY_FOOTER;
 /// How far a size may be asked for before it snaps.
 const WIDTH_RANGE: [f32; 2] = [232.0, 320.0];
 const HEIGHT_RANGE: [f32; 2] = [102.0, 240.0];
-/// The tab strip, 17 wide; each tab as tall as its longest label's characters stacked, plus this.
+/// The tab strip, 17 wide; each tab as tall as its longest label's characters stacked at
+/// `TAB_PITCH`, plus this. A fixed pitch, not the font's line height: at the Noto line height the
+/// four-character labels (Item/Gear) stretched each tab to ~86 px and the strip to ~340 px.
 const STRIP_AT: [f32; 2] = [3.0, 18.0];
 const STRIP_WIDTH: f32 = 17.0;
 const TAB_PADDING: f32 = 10.0;
+/// One stacked character's step down a tab label.
+const TAB_PITCH: f32 = 13.0;
 /// Use, Eqp, Etc, Fav.
 const TAB_LABELS: [usize; TABS] = [1465, 2050, 1471, 2051];
 const TAB_BORDER: [u8; 4] = [0xC3, 0xC3, 0xC3, 0xFF];
 /// The line between the strip and the cells.
 const STRIP_LINE: [u8; 4] = [0xC0, 0xC0, 0xC0, 0xFF];
 const STRIP_LINE_X: f32 = 20.0;
-/// Footer controls: their corners, x from the left and y up from the bottom.
+/// The backing under the whole inventory body: much more opaque than the 40% panel fill, so the
+/// game does not show between items. Every part of the body then gets exactly one 40% layer over
+/// it (cell bitmaps, panel fill, side pieces, footer bar, tab column), so tabs, grid, margins,
+/// the strip below the cells and the footer all read at one consistent opacity.
+const GRID_BACKING_ALPHA: u8 = 217;
+/// Footer controls: expand and the count stay left; the drop lock and compare sit right, before
+/// the resize grip (see `footer_controls`). Corners are x from the left, y up from the bottom.
 const EXPAND_AT: [f32; 2] = [23.0, 17.0];
-const COUNT_AT: [f32; 2] = [35.0, 15.0];
-const LOCK_AT: [f32; 2] = [79.0, 16.0];
-const COMPARE_AT: [f32; 2] = [103.0, 17.0];
+const COUNT_X: f32 = 35.0;
+/// How far up from the bottom the right-hand footer icons sit.
+const LOCK_UP: f32 = 16.0;
+const COMPARE_UP: f32 = 17.0;
 /// "Expand inventory limit".
 const EXPAND_TIP: usize = 3560;
 /// The count: what's carried, red once it reaches the limit.
@@ -168,9 +180,11 @@ pub fn ctrl_identify(tab: usize, identified: bool, magnifier: bool) -> (bool, bo
     (!magnifier, tab == EQUIPMENT_TAB && !identified)
 }
 
-/// The amount's corner in its cell: under 1000 at (18, 19), longer at (4, 19).
+/// The amount's corner in its cell, right-aligned: x = 30 − 7·digits, so one digit hugs the
+/// cell's right edge and longer amounts grow leftwards instead of past it.
 pub fn amount_at(amount: u16) -> [f32; 2] {
-    if amount < 1000 { [18.0, 19.0] } else { [4.0, 19.0] }
+    let digits = amount.to_string().len() as f32;
+    [30.0 - 7.0 * digits, 18.0]
 }
 
 /// The egg of the pet that's out: rathena marks it broken and still lists it when it resends the inventory. An egg
@@ -184,13 +198,21 @@ pub fn newly_broken<'a>(before: &[u16], items: &'a [InventoryItem]) -> Vec<&'a I
     items.iter().filter(|item| item.broken && !hidden_egg(item) && !before.contains(&item.index)).collect()
 }
 
-/// The window's own bitmaps, all from data.grf.
+/// The readable backing under the whole body, tab column included, in one rectangle so no
+/// part of the inventory can drift to a different opacity.
+fn inventory_backing(width: f32, height: f32) -> [f32; 4] {
+    [0.0, TITLE_HEIGHT, width, height - TITLE_HEIGHT]
+}
+
 pub struct Assets {
     footer: [Texture; 3],
     /// The inventory's own: its footer, the side pieces, the tabs' fill and lines, and the footer icons.
     plain_footer: [Texture; 3],
     side: [Texture; 2],
     tab_border: Texture,
+    /// The panel fill at the same 40% opacity as the cells, for margins the bitmaps don't cover.
+    panel_fill: Texture,
+    grid_fill: Texture,
     strip_line: Texture,
     lock: [Texture; 2],
     compare: [Texture; 2],
@@ -217,6 +239,8 @@ impl Assets {
             plain_footer: ["left", "mid", "right"].map(|part| image(format!("{basic}btnbar_{part}.bmp"))),
             side: ["left", "right"].map(|part| image(format!("{basic}itemwin_{part}.bmp"))),
             tab_border: gpu.solid(TAB_BORDER),
+            panel_fill: gpu.solid([0xFF, 0xFF, 0xFF, 102]),
+            grid_fill: gpu.solid([0xFF, 0xFF, 0xFF, GRID_BACKING_ALPHA]),
             strip_line: gpu.solid(STRIP_LINE),
             lock: ["off", "on"].map(|look| image(format!("{UI}inventory\\item_drop_lock_{look}.bmp"))),
             compare: ["off", "on"].map(|look| image(format!("{UI}inventory\\item_compare_{look}.bmp"))),
@@ -358,8 +382,9 @@ impl Default for Inventory {
     }
 }
 
-/// Tabs for three-character labels at a 15 px line, until the labels are known (`set_tab_labels`).
-const DEFAULT_TAB_HEIGHT: f32 = 3.0 * 15.0 + TAB_PADDING;
+/// Tabs for four-character labels (Item/Gear) at `TAB_PITCH`, until the labels are known
+/// (`set_tab_labels`).
+const DEFAULT_TAB_HEIGHT: f32 = 4.0 * TAB_PITCH + TAB_PADDING;
 
 /// The window's width for `columns` of cells.
 fn width(columns: usize) -> f32 {
@@ -603,9 +628,9 @@ impl Inventory {
     }
 
     /// The tabs' height from their labels, written down one character under the other.
-    pub fn set_tab_labels(&mut self, messages: &[String], font: &Font) {
+    pub fn set_tab_labels(&mut self, messages: &[String], _font: &Font) {
         let longest = TAB_LABELS.iter().map(|&id| messages.get(id).map_or(0, |label| label.chars().count())).max().unwrap_or(0);
-        self.tab_height = longest as f32 * font.line_height() + TAB_PADDING;
+        self.tab_height = longest as f32 * TAB_PITCH + TAB_PADDING;
         self.set_size(self.size());
     }
 
@@ -750,16 +775,23 @@ impl Inventory {
         [STRIP_AT[0], STRIP_AT[1] + tab as f32 * (self.tab_height - 1.0)]
     }
 
-    /// The footer's icons, window-local: expand, the drop lock, compare.
+    /// The footer's icons, window-local: expand at the left, the drop lock and compare at the
+    /// right, just before the resize grip.
     fn footer_controls(&self) -> [([f32; 4], Hit); 3] {
         let bottom = self.height();
         let place = |[x, up]: [f32; 2], [width, height]: [f32; 2]| [x, bottom - up, width, height];
-        [(place(EXPAND_AT, [11.0, 14.0]), Hit::Expand), (place(LOCK_AT, [14.0, 11.0]), Hit::LockDrop), (place(COMPARE_AT, [12.0, 12.0]), Hit::Compare)]
+        let compare_x = self.width() - GRIP - 12.0 - 4.0;
+        let lock_x = compare_x - 14.0 - 6.0;
+        [
+            (place(EXPAND_AT, [11.0, 14.0]), Hit::Expand),
+            (place([lock_x, LOCK_UP], [14.0, 11.0]), Hit::LockDrop),
+            (place([compare_x, COMPARE_UP], [12.0, 12.0]), Hit::Compare),
+        ]
     }
 
     fn cell_at(&self, local: [f32; 2]) -> Option<usize> {
-        // The inventory's cells take x from 40 to its width less 20.
-        if !self.is_cart && !(CELLS_AT[0]..self.width() - 20.0).contains(&local[0]) {
+        // The inventory's cells take x from 32 to its width less 24.
+        if !self.is_cart && !(CELLS_AT[0]..self.width() - CELLS_RIGHT).contains(&local[0]) {
             return None;
         }
         let grid = self.grid();
@@ -1064,11 +1096,25 @@ impl Inventory {
 
     /// The inventory under its title bar: the side pieces every 8 px, the tab strip, the line beside it, white beside
     /// and under the cells (which the caller draws).
-    fn draw_inventory_body<'a>(&self, layer: &mut Layer<'a>, chrome: &'a Chrome, assets: &'a Assets, messages: &[String], font: &Font) {
+    fn draw_inventory_body<'a>(&self, layer: &mut Layer<'a>, _chrome: &'a Chrome, assets: &'a Assets, messages: &[String], font: &Font) {
         let at = |local: [f32; 2]| self.frame.at(local);
         let [width, height] = [self.width(), self.height()];
         let body = height - CHROME_HEIGHT;
         let [left, right] = &assets.side;
+        // One readable backing under the whole body: tab column, cells, the strip below them
+        // (level with Fav), the right margin and the footer all sit on it.
+        let [backing_x, backing_y, backing_width, backing_height] = inventory_backing(width, height);
+        layer.sprites.push((&assets.grid_fill, at([backing_x, backing_y]), [backing_width, backing_height]));
+        // Margins the cell bitmaps don't cover get one translucent fill over the backing, the
+        // same 40% layer the cells get from their bitmap, so opacity matches everywhere. The
+        // left column skips the side piece's width: the piece itself is that layer there.
+        let left_piece = if height > INVENTORY_SIZE[1] { left.size[0].min(STRIP_LINE_X) } else { 0.0 };
+        layer.sprites.push((&assets.panel_fill, at([left_piece, TITLE_HEIGHT]), [STRIP_LINE_X - left_piece, body]));
+        let cells_right = width - CELLS_RIGHT;
+        let side_at = width - right.size[0];
+        if side_at > cells_right {
+            layer.sprites.push((&assets.panel_fill, at([cells_right, TITLE_HEIGHT]), [side_at - cells_right, body]));
+        }
         for step in 0..(body / 8.0).ceil() as usize {
             let y = TITLE_HEIGHT + step as f32 * 8.0;
             if height > INVENTORY_SIZE[1] {
@@ -1077,24 +1123,31 @@ impl Inventory {
             layer.sprites.push((right, at([width - right.size[0], y]), right.size));
         }
         // The tabs, top to bottom: white with a grey border, all but the open one closed on the cells' side; the label
-        // one character under the other.
-        // ponytail: each label centred across its tab, from 5 px down.
+        // one character under the other at `TAB_PITCH`, centred across and down its tab (a shorter
+        // label like Fav sits in the middle, not at the top).
         for (tab, &label) in TAB_LABELS.iter().enumerate() {
             let [x, y] = self.tab_corner(tab);
-            layer.sprites.push((&assets.tab_border, at([x, y]), [STRIP_WIDTH, self.tab_height]));
-            let inner_right = if tab == self.tab { STRIP_WIDTH - 1.0 } else { STRIP_WIDTH - 2.0 };
-            layer.sprites.push((&chrome.white, at([x + 1.0, y + 1.0]), [inner_right, self.tab_height - 2.0]));
+            // Border edges only: a solid border rectangle would make the tab column opaque
+            // while the rest of the body is translucent. The open tab has no right edge.
+            for (corner, size) in [([x, y], [STRIP_WIDTH, 1.0]), ([x, y + self.tab_height - 1.0], [STRIP_WIDTH, 1.0]), ([x, y], [1.0, self.tab_height])] {
+                layer.sprites.push((&assets.tab_border, at(corner), size));
+            }
+            if tab != self.tab {
+                layer.sprites.push((&assets.tab_border, at([x + STRIP_WIDTH - 1.0, y]), [1.0, self.tab_height]));
+            }
             let label = messages.get(label).map_or("", String::as_str);
+            let stacked = label.chars().count() as f32 * TAB_PITCH;
+            let top = y + ((self.tab_height - stacked) / 2.0).floor();
             for (row, character) in label.chars().enumerate() {
                 let text = character.to_string();
                 let left = x + ((STRIP_WIDTH - font.width(&text)) / 2.0).floor();
-                layer.texts.push((text, at([left, y + TAB_PADDING / 2.0 + row as f32 * font.line_height()]), [0, 0, 0]));
+                layer.texts.push((text, at([left, top + row as f32 * TAB_PITCH]), [0, 0, 0]));
             }
         }
         layer.sprites.push((&assets.strip_line, at([STRIP_LINE_X, TITLE_HEIGHT]), [1.0, body]));
-        layer.sprites.push((&chrome.white, at([STRIP_LINE_X, TITLE_HEIGHT]), [CELLS_AT[0] - STRIP_LINE_X, body]));
+        layer.sprites.push((&assets.panel_fill, at([STRIP_LINE_X, TITLE_HEIGHT]), [CELLS_AT[0] - STRIP_LINE_X, body]));
         let below = TITLE_HEIGHT + self.rows as f32 * CELL;
-        layer.sprites.push((&chrome.white, at([STRIP_LINE_X, below]), [width - 24.0, height - INVENTORY_FOOTER - below]));
+        layer.sprites.push((&assets.panel_fill, at([STRIP_LINE_X, below]), [width - CELLS_RIGHT - STRIP_LINE_X, height - INVENTORY_FOOTER - below]));
     }
 
     /// The inventory's footer: the plain bar, the expand icon, the count (red when full), the drop lock and compare,
@@ -1122,7 +1175,8 @@ impl Inventory {
         layer.sprites.push((&assets.lock[usize::from(self.lock_drop)], at([lock[0], lock[1]]), [lock[2], lock[3]]));
         layer.sprites.push((&assets.compare[usize::from(self.compare)], at([compare[0], compare[1]]), [compare[2], compare[3]]));
         let [carried, most] = [self.items.len(), BASE_SLOTS + usize::from(self.expansion)];
-        let count = at([COUNT_AT[0], height - COUNT_AT[1]]);
+        // The count, centred down the footer bar.
+        let count = at([COUNT_X, top + ((INVENTORY_FOOTER - font.line_height()) / 2.0).floor()]);
         let carried_text = carried.to_string();
         layer.texts.push((carried_text.clone(), count, count_color(carried, most)));
         layer.texts.push((format!("/{most}"), offset(count, [font.width(&carried_text), 0.0]), [0, 0, 0]));
@@ -1145,6 +1199,18 @@ fn count_color(carried: usize, most: usize) -> [u8; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inventory_backing_covers_tabs_grid_right_bottom_and_footer() {
+        let inventory = Inventory::new(true);
+        let [x, y, width, height] = inventory_backing(inventory.width(), inventory.height());
+        assert_eq!(x, 0.0, "tab column included, same opacity as the grid");
+        assert_eq!(y, TITLE_HEIGHT);
+        assert_eq!(x + width, inventory.width(), "right margin included");
+        assert_eq!(y + height, inventory.height(), "bottom strip and footer included");
+        assert!(x <= CELLS_AT[0] && y <= CELLS_AT[1], "grid included");
+        assert!(GRID_BACKING_ALPHA >= 204, "cells stay readable over the game");
+    }
 
     #[test]
     fn one_worn_ammunition() {
@@ -1175,8 +1241,8 @@ mod tests {
         assert_eq!([cells_of([248.0, 120.0]), cells_of([280.0, 152.0]), cells_of([312.0, 216.0]), cells_of([280.0, 255.0])], [[6, 2], [7, 3], [8, 5], [7, 6]]);
         // A first start: at (0, 120), 280 wide, the cells right under the title bar.
         let inventory = Inventory::new(true);
-        assert_eq!((inventory.frame.position, inventory.width(), inventory.grid()), ([0.0, 120.0], 280.0, [40.0, 17.0]));
-        assert_eq!(inventory.height(), 255.0, "three-character tabs: one height");
+        assert_eq!((inventory.frame.position, inventory.width(), inventory.grid()), ([0.0, 120.0], 280.0, [32.0, 17.0]));
+        assert_eq!(inventory.height(), 283.0, "four-character tabs at 13 px pitch: 62 px tabs, 245 strip");
     }
 
     #[test]
@@ -1206,19 +1272,20 @@ mod tests {
     }
 
     #[test]
-    fn hits_cells_from_40_to_its_width_less_20() {
+    fn hits_cells_from_32_to_its_width_less_24() {
         let mut inventory = Inventory::new(true);
         inventory.extend((0..60).map(|index| item(index, net::ITEM_HEALING, 1)).collect());
         let width = inventory.width();
         let at = |x: f32| inventory.hit(inventory.frame.at([x, 20.0]));
-        assert!(matches!(at(40.0), Some(Hit::Item(_))) && matches!(at(width - 21.0), Some(Hit::Item(_))));
-        assert_eq!((at(39.0), at(width - 20.0)), (Some(Hit::Window), Some(Hit::Window)));
-        // The tabs stack in the strip; the footer's icons.
-        assert_eq!(inventory.hit(inventory.frame.at([10.0, 18.0 + 54.0 + 5.0])), Some(Hit::Tab(1)));
+        assert!(matches!(at(32.0), Some(Hit::Item(_))) && matches!(at(width - 25.0), Some(Hit::Item(_))));
+        assert_eq!((at(31.0), at(width - 24.0)), (Some(Hit::Window), Some(Hit::Window)));
+        // The tabs stack in the strip (62 px tabs sharing a border); the footer's icons, expand
+        // left and lock/compare right before the grip.
+        assert_eq!(inventory.hit(inventory.frame.at([10.0, 18.0 + 61.0 + 5.0])), Some(Hit::Tab(1)));
         let bottom = inventory.height();
         assert_eq!(inventory.hit(inventory.frame.at([25.0, bottom - 10.0])), Some(Hit::Expand));
-        assert_eq!(inventory.hit(inventory.frame.at([82.0, bottom - 10.0])), Some(Hit::LockDrop));
-        assert_eq!(inventory.hit(inventory.frame.at([106.0, bottom - 10.0])), Some(Hit::Compare));
+        assert_eq!(inventory.hit(inventory.frame.at([width - 15.0 - 12.0 - 4.0 - 6.0 - 7.0, bottom - 10.0])), Some(Hit::LockDrop));
+        assert_eq!(inventory.hit(inventory.frame.at([width - 15.0 - 12.0 - 4.0 + 6.0, bottom - 10.0])), Some(Hit::Compare));
     }
 
     #[test]
@@ -1228,10 +1295,10 @@ mod tests {
         inventory.extend((0..60).map(|index| item(index, net::ITEM_HEALING, 1)).chain((60..90).map(|index| item(index, 3, 1))).collect());
         inventory.click(Hit::Tab(2));
         inventory.wheel(1);
-        assert_eq!(inventory.scroll, 0, "5 rows of etc fit in 6");
+        assert_eq!(inventory.scroll, 0, "5 rows of etc fit in 7");
         inventory.click(Hit::Tab(0));
         inventory.wheel(1);
-        assert_eq!(inventory.scroll, 3, "the wheel moves 3 rows");
+        assert_eq!(inventory.scroll, 2, "the wheel moves 3 rows, capped at 9 rows less 7 shown");
         inventory.click(Hit::Tab(2));
         assert_eq!(inventory.scroll, 0, "kept, as far as etc's rows go");
         inventory.click(Hit::Tab(0));
@@ -1358,8 +1425,8 @@ mod tests {
         assert_eq!(name_color(&InventoryItem { bind: 2, ..shirt([0; 4]) }, &items), BOUND);
         // Forged pieces have none.
         assert_eq!(name_color(&shirt([0x00FF, 4700, 4700, 0]), &items), [255; 3]);
-        // The amount's place.
-        assert_eq!((amount_at(999), amount_at(1000)), ([18.0, 19.0], [4.0, 19.0]));
+        // The amount's place: right-aligned in the cell, growing leftwards per digit.
+        assert_eq!([1, 20, 999, 1000].map(amount_at), [[23.0, 18.0], [16.0, 18.0], [9.0, 18.0], [2.0, 18.0]]);
     }
 
     #[test]

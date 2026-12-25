@@ -1592,7 +1592,7 @@ mod tests {
         assert_eq!(storage.row_at([72.0, 20.0]), None);
         assert_eq!(storage.row_at([50.0, 17.0 + 32.0 * 12.0]), None);
         // The amount's place, as the inventory's cells.
-        assert_eq!((inventory::amount_at(999), inventory::amount_at(1000)), ([18.0, 19.0], [4.0, 19.0]));
+        assert_eq!([1, 20, 999, 1000].map(inventory::amount_at), [[23.0, 18.0], [16.0, 18.0], [9.0, 18.0], [2.0, 18.0]]);
     }
 
     #[test]
