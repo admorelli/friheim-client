@@ -422,6 +422,20 @@ The client always writes a timestamped log file (missing images/tables, connecti
 `RUSTNAROK_CLIENT_LOG_PATH` environment variables still override the file. The first log line records the
 client version and the effective config.
 
+### Friheim release builds: old-glibc container only
+
+**Never publish a client binary built on the host.** The Linux
+client shipped through the launcher patch server is built in the
+Ubuntu 22.04 container (GLIBC 2.35 at most), because it runs
+inside the launcher's Flatpak runtime. A host build on a
+rolling-release system (e.g. CachyOS, GLIBC 2.39+) fails to start
+there with a loader error — the same failure that made launcher
+payload 0.4.4 fail its health check with exit status 127 and roll
+back on 2026-12-25. Verify the highest `GLIBC_` symbol with
+`objdump -T` before signing a patch manifest. Desktop icon and
+Flatpak permissions belong to the launcher bundle, not to this
+payload; changing them needs a bundle reinstall, not a patch.
+
 ### Tests
 
 ```bash
