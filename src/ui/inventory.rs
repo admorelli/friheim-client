@@ -198,6 +198,8 @@ pub struct Assets {
     cell: Texture,
     count: Texture,
     resize: Texture,
+    /// Friheim's own icon for an item whose icon the data lacks.
+    fallback_icon: Texture,
     /// Marks an item in the Swap Equipment set, and the faint box under that mark.
     switch: Texture,
     switch_back: Texture,
@@ -232,6 +234,7 @@ impl Assets {
                 })
                 .unwrap_or_else(|_| gpu.solid([0, 0, 0, 0])),
             new_mark: image(format!("{basic}new_item.bmp")),
+            fallback_icon: fallback_icon(gpu),
             grades: std::array::from_fn(|grade| image(format!("{UI}grade_enchant\\grade_icon{}.bmp", grade + 1))),
         }
     }
@@ -568,6 +571,16 @@ pub fn full_name_maker(
     }
     name.push_str(&slot_count);
     (name, None)
+}
+
+/// Friheim's own icon for an item whose icon the data lacks, embedded so it
+/// shows under every skin (the classic look has no such file in the data).
+pub fn fallback_icon(gpu: &Gpu) -> Texture {
+    let bytes = include_bytes!("../../assets/friheim_item_fallback.bmp");
+    let image = crate::render::decode_image("friheim_item_fallback.bmp", bytes)
+        .map(|image| crate::render::key_out(image.to_rgba8()))
+        .unwrap_or_else(|_| image::RgbaImage::new(24, 24));
+    gpu.texture(&image, false)
 }
 
 /// The icon file of an item.
@@ -976,9 +989,9 @@ impl Inventory {
             if !self.is_cart && self.new_marks.contains(&item.index) {
                 layer.sprites.push((&assets.new_mark, place, assets.new_mark.size));
             }
-            if let Some(Some(icon)) = info.and_then(|info| icons.get(&icon_path(info, item.identified))) {
-                layer.sprites.push((icon, offset(place, [ICON_OFFSET, ICON_OFFSET]), icon.size));
-            }
+            // An item whose icon the data lacks still shows: Friheim's fallback.
+            let icon = info.and_then(|info| icons.get(&icon_path(info, item.identified))).and_then(Option::as_ref).unwrap_or(&assets.fallback_icon);
+            layer.sprites.push((icon, offset(place, [ICON_OFFSET, ICON_OFFSET]), icon.size));
             let amount = item.amount.to_string();
             if self.is_cart {
                 // ponytail: the mark's corner isn't knowable.

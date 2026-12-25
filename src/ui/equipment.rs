@@ -188,6 +188,8 @@ pub struct Assets {
     change: [Texture; 3],
     /// The drop oval, and the grades' marks (1 to 4).
     oval: Texture,
+    /// Friheim's own icon for a worn item whose icon the data lacks.
+    fallback_icon: Texture,
     grades: Vec<Option<Texture>>,
 }
 
@@ -217,6 +219,7 @@ impl Assets {
             swap_hover: image(format!("{basic}btn_e_change_b.bmp")),
             change: ["normal", "over", "disable"].map(|look| image(format!("{UI}swap_equipment\\btn_change2_{look}.bmp"))),
             oval: image(format!("{basic}item_invert.bmp")),
+            fallback_icon: inventory::fallback_icon(gpu),
             grades: (1..=4).map(|grade| gpu.try_load_texture(grf, &format!("{UI}grade_enchant\\grade_icon{grade}.bmp"), false).ok()).collect(),
         }
     }
@@ -750,9 +753,13 @@ impl Equipment {
             _ => None,
         };
         let icon = |layer: &mut Layer<'a>, item: &InventoryItem, corner: [f32; 2]| {
-            if let Some(Some(icon)) = items.get(&item.id).and_then(|info| icons.get(&inventory::icon_path(info, item.identified))) {
-                layer.sprites.push((icon, at(corner), icon.size));
-            }
+            // A worn item whose icon the data lacks still shows: Friheim's fallback.
+            let icon = items
+                .get(&item.id)
+                .and_then(|info| icons.get(&inventory::icon_path(info, item.identified)))
+                .and_then(Option::as_ref)
+                .unwrap_or(&assets.fallback_icon);
+            layer.sprites.push((icon, at(corner), icon.size));
             if let Some(Some(mark)) = usize::from(item.grade).checked_sub(1).and_then(|grade| assets.grades.get(grade)) {
                 layer.sprites.push((mark, at(offset(corner, GRADE_AT)), mark.size));
             }
