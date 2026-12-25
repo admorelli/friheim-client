@@ -15,6 +15,18 @@ const FIELD_HEIGHT: f32 = 16.0;
 const NUMBER_FIELD: f32 = 99.0;
 const TEXT_FIELD: f32 = 269.0;
 const FIELD_FILL: [u8; 4] = [0xE8, 0xE8, 0xE8, 0xFF];
+/// The opaque backing inside the frame's 14 px edges, behind the label, field
+/// and OK: the sys box's middle is the chrome's translucent panel body, so
+/// without it the strips around the field showed the ground through the box.
+/// Same rule as the NPC dialog and menu footers (see AGENTS.md).
+const BACKING_FILL: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
+const FRAME_EDGE: f32 = 14.0;
+
+/// The backing inside the frame's edges for a box `size` big: it covers the
+/// whole interior, footer included, so no translucent strip is left exposed.
+fn backing_box(size: [f32; 2]) -> [f32; 4] {
+    [FRAME_EDGE, FRAME_EDGE, size[0] - 2.0 * FRAME_EDGE, size[1] - 2.0 * FRAME_EDGE]
+}
 /// Where the typed text starts in the field.
 const TYPED_AT: [f32; 2] = [2.0, 1.0];
 const NUMBER_OK: [f32; 2] = [121.0, 14.0];
@@ -61,14 +73,15 @@ pub enum Answer {
     Text(String),
 }
 
-/// The field's fill.
+/// The field's fill and the box's opaque backing.
 pub struct Assets {
     field: Texture,
+    backing: Texture,
 }
 
 impl Assets {
     pub fn load(gpu: &Gpu) -> Self {
-        Self { field: gpu.solid(FIELD_FILL) }
+        Self { field: gpu.solid(FIELD_FILL), backing: gpu.solid(BACKING_FILL) }
     }
 }
 
@@ -150,6 +163,8 @@ impl Input {
         let corner = self.frame.position;
         let [width, height] = self.size();
         pickup::draw_sysbox(layer, chrome, frame, [corner[0], corner[1], width, height]);
+        let [backing_x, backing_y, backing_width, backing_height] = backing_box([width, height]);
+        layer.sprites.push((&assets.backing, offset(corner, [backing_x, backing_y]), [backing_width, backing_height]));
         if !self.text {
             layer.texts.push((LABEL.to_owned(), offset(corner, LABEL_AT), [0, 0, 0]));
         }
@@ -214,6 +229,19 @@ mod tests {
             assert!(FIELD_AT[1] + TYPED_AT[1] < FIELD_AT[1] + FIELD_HEIGHT);
             assert!(ok[0] + OK_SIZE[0] <= size[0]);
             assert!(ok[1] + OK_SIZE[1] <= size[1]);
+        }
+    }
+
+    #[test]
+    fn the_backing_covers_the_whole_interior_including_the_footer() {
+        // Both boxes: the backing runs inside the 14 px frame edges to the
+        // bottom frame piece, under the label, field and OK, so the
+        // translucent sys box middle never shows as a strip (AGENTS.md).
+        assert_eq!(backing_box(NUMBER_SIZE), [14.0, 14.0, 148.0, 18.0]);
+        assert_eq!(backing_box(TEXT_SIZE), [14.0, 14.0, 318.0, 18.0]);
+        for size in [NUMBER_SIZE, TEXT_SIZE] {
+            let [x, y, width, height] = backing_box(size);
+            assert_eq!((x + width, y + height), (size[0] - FRAME_EDGE, size[1] - FRAME_EDGE));
         }
     }
 

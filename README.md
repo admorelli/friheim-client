@@ -422,6 +422,18 @@ The client always writes a timestamped log file (missing images/tables, connecti
 `RUSTNAROK_CLIENT_LOG_PATH` environment variables still override the file. The first log line records the
 client version and the effective config.
 
+### Friheim translucent panels: no see-through footers
+
+Panel bodies are translucent (about 40%) with opaque title bars, text and
+buttons. A window with opaque content (NPC dialog, choice menu, number/text
+input) must draw an opaque backing inside its frame covering the strips above
+and below the content, footer included; a translucent window (inventory) must
+keep one backing and one 40% layer across its whole body, tabs, margins and
+footer included. The full rule and the mandatory geometry regression tests
+live in [AGENTS.md](AGENTS.md) under "Translucent panels and window footers —
+do not regress". This strip regressed three times on 2026-12-25; do not make
+it a fourth.
+
 ### Friheim release builds: old-glibc container only
 
 **Never publish a client binary built on the host.** The Linux

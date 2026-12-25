@@ -140,6 +140,45 @@ packets. (Upstream's external JSON add-on is not a UI plugin system.)
   replaces alt vending; teleporter is limited and discovery-unlocked;
   no pay-to-win surfaces in UI.
 
+### Translucent panels and window footers — do not regress
+
+Friheim panels are deliberately translucent: title bars stay opaque, panel
+bodies read at about 40% opacity (`chrome.white` is alpha 102/255), and text,
+icons and buttons stay opaque. That choice caused the same visible bug three
+times on 2026-12-25 — a see-through strip under the NPC dialog, uneven
+transparency across the inventory, then the same strip under the NPC choice
+menu — because a window drew opaque content over the sysbox/chrome middle and
+left the strip above or below that content (the footer the buttons sit on)
+exposed. **Never ship that strip again.**
+
+Rules for every window, and for any change touching `draw_sysbox`,
+`chrome.white`, `panel_fill`, a footer, a backing or panel opacity:
+
+- Decide which kind the window is, and be consistent across its whole body:
+  - **Opaque-content windows** (NPC say dialog, NPC choice menu, NPC
+    number/text input): draw an opaque backing inside the sysbox frame's
+    14 px edges, behind the content, covering the strip above the content
+    *and* the footer strip below it up to the bottom frame piece. Buttons
+    (next/close, OK/cancel) draw on top of the backing, never on the
+    translucent sysbox middle.
+  - **Translucent windows** (inventory and panels like it): one backing
+    under the *whole* body — tab column, grid/cells, side margins, the strip
+    below the cells (level with Fav), the right margin and the footer — with
+    exactly one 40% layer over it in every zone. No opaque side pieces, no
+    double-layered zones, no zone left at a different opacity.
+- Audit every `draw_sysbox` caller when changing chrome opacity or frame
+  geometry; fixing one window does not fix its siblings. Check minimum,
+  maximum, resized and script-grown (`ZC_DIALOG_WINDOW_SIZE`) sizes.
+- Geometry regression tests are mandatory, in the style of the existing
+  ones: `npc_say` `footer_box`, `npc_menu` `backing_box`, `inventory`
+  `inventory_backing`, `npc_input` `backing_box`. A new sysbox/panel window
+  gets its backing/footer geometry test before it ships; a change that
+  removes or weakens one of these tests needs a replacement that proves the
+  same coverage.
+- Unit tests are not enough: visually check the window over bright and dark
+  ground (grass included) at its smallest and largest size, and confirm no
+  ground shows through any strip and no zone reads at a different opacity.
+
 ### Verification
 
 ```bash
