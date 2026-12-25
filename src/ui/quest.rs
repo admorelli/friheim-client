@@ -22,8 +22,9 @@ const BAR_WIDTH: f32 = 352.0;
 /// The title 18 into the bar; the bar's base button (it does nothing) 3 in; no close or minimise button.
 const BAR_TITLE: f32 = 18.0;
 const BASE_BUTTON: [f32; 2] = [32.0, 3.0];
-const BACKGROUND: [f32; 2] = [29.0, 17.0];
-const SEARCH_BAR: [f32; 2] = [29.0, 411.0];
+/// The whole window, tabs and footer baked in: `bg_quest1..4`, one a tab (the pinned data has no separate
+/// background, search strip, tab or filter images; naming those left the footer floating on the world).
+const BACKGROUND: [f32; 2] = [0.0, 0.0];
 /// Close, and "Show Quest" with its box.
 const CLOSE: [f32; 2] = [327.0, 442.0];
 const CLOSE_SIZE: [f32; 2] = [42.0, 20.0];
@@ -48,7 +49,7 @@ const SCROLL_WIDTH: f32 = 7.0;
 const ARROW_HEIGHT: f32 = 3.0;
 const THUMB_PIECE: f32 = 4.0;
 /// A row's parts: the type icon, title and summary (cut to 260 px), the tracker check, the lock.
-const ICON: [f32; 2] = [8.0, 7.0];
+const ICON: [f32; 2] = [10.0, 8.0];
 const ICON_SIZE: [f32; 2] = [26.0, 29.0];
 const ROW_TITLE: [f32; 2] = [42.0, 6.0];
 const ROW_SUMMARY: [f32; 2] = [42.0, 24.0];
@@ -66,6 +67,7 @@ const LOCK_TIP: usize = 3407;
 const HIDE_TIP: usize = 3408;
 /// The search strip: six 26×22 filter buttons from (35, 414), 31 apart; the box (at most 20 characters) and its button.
 const FILTER_NAMES: [&str; 6] = ["all", "normal", "sub", "daily", "event", "etc"];
+const FILTER_LABELS: [&str; 6] = ["All", "Main", "Sub", "Daily", "Event", "Etc"];
 const FILTER_AT: [f32; 2] = [35.0, 414.0];
 const FILTER_STEP: f32 = 31.0;
 const FILTER_SIZE: [f32; 2] = [26.0, 22.0];
@@ -135,7 +137,7 @@ fn found(text: Option<&QuestText>, search: &str) -> bool {
 /// The details window, right of the list: places from its corner.
 const DETAIL_WIDTH: f32 = 342.0;
 pub const DETAIL_HEIGHT: f32 = 412.0;
-const DETAIL_BACKGROUND: [f32; 2] = [0.0, 17.0];
+const DETAIL_BACKGROUND: [f32; 2] = [0.0, 0.0];
 const DETAIL_BASE: [f32; 2] = [3.0, 3.0];
 const DETAIL_CLOSE: [f32; 2] = [288.0, 388.0];
 const DETAIL_TITLE_TOP: f32 = 39.0;
@@ -237,14 +239,12 @@ fn parse_texts(text: &str) -> HashMap<u32, QuestText> {
 }
 
 pub struct Assets {
-    background: Texture,
-    search: Texture,
+    /// One a tab: the whole 381 \u00d7 466 window.
+    backgrounds: [Texture; 4],
     /// Close: normal, pointed at, pressed.
     close: [Texture; 3],
     /// The "Show Quest" box, off and on.
     show: [Texture; 2],
-    /// Each tab, shut and open.
-    tabs: [[Texture; 2]; 4],
     /// A row: plain, picked, pointed at.
     rows: [Texture; 3],
     icon: Texture,
@@ -255,9 +255,8 @@ pub struct Assets {
     arrows: [Texture; 2],
     thumb: [Texture; 3],
     /// The details: background, the bullet, the line between panels, an item's frame.
-    /// The filters, off and on; the search button: normal, over, press; the box's rim.
-    filters: [[Texture; 2]; 6],
-    search_button: [Texture; 3],
+    /// Friheim's own chips for the filters and the search button (the data has no images for them), and the rim.
+    chip: [Texture; 2],
     rim: Texture,
     detail: Texture,
     bullet: Texture,
@@ -272,21 +271,18 @@ impl Assets {
         let image = |name: &str| load(format!("{UI}renew_questui\\{name}.bmp"));
         let basic = |name: &str| load(format!("{UI}basic_interface\\{name}.bmp"));
         Self {
-            background: image("bg_quest"),
-            search: image("bg_search"),
+            backgrounds: ["bg_quest1", "bg_quest2", "bg_quest3", "bg_quest4"].map(image),
             close: ["btn_close", "btn_close_a", "btn_close_b"].map(basic),
             show: ["checkbox_off", "checkbox_on"].map(image),
-            tabs: TABS.map(|name| ["off", "on"].map(|look| image(&format!("tab_{name}_{look}")))),
             rows: ["bg_questlist", "bg_questlist_check", "bg_questlist_press"].map(image),
             icon: image("ico_nq"),
             check: ["bt_check_off", "bt_check_on"].map(image),
             lock: ["bt_lock", "bt_lock_open"].map(image),
             arrows: ["bt_scrollbar_arrow_upper", "bt_scrollbar_arrow_down"].map(image),
             thumb: ["bt_scrollbar_up", "bt_scrollbar_mid", "bt_scrollbar_down"].map(image),
-            filters: FILTER_NAMES.map(|name| ["off", "on"].map(|look| image(&format!("btn_{name}_{look}")))),
-            search_button: ["normal", "over", "press"].map(|look| image(&format!("btn_search_{look}"))),
+            chip: [gpu.solid([0xE8, 0xEE, 0xF4, 0xFF]), gpu.solid([0x2E, 0x7B, 0xE4, 0xFF])],
             rim: gpu.solid(SEARCH_RIM),
-            detail: image("bg_detail_quest"),
+            detail: image("bg_questsub"),
             bullet: image("img_poring"),
             line: image("img_line"),
             item_frame: image("img_questiocn"),
@@ -825,12 +821,15 @@ impl QuestWindow {
         layer.sprites.push((base, at(BASE_BUTTON), base.size));
         let title_top = ((window::TITLE_HEIGHT - font.line_height()) / 2.0).floor();
         layer.texts.push((message(TITLE).to_owned(), at([BAR[0] + BAR_TITLE, title_top]), [0, 0, 0]));
-        layer.sprites.push((&assets.background, at(BACKGROUND), assets.background.size));
-        layer.sprites.push((&assets.search, at(SEARCH_BAR), assets.search.size));
+        layer.sprites.push((&assets.backgrounds[self.tab], at(BACKGROUND), [WIDTH, HEIGHT]));
         // The filters (one on), with their tooltips; the see-through box, its rim and text; the search button.
-        for (filter, images) in assets.filters.iter().enumerate() {
-            let image = &images[usize::from(filter == self.filter)];
-            layer.sprites.push((image, at(filter_at(filter)), FILTER_SIZE));
+        for filter in 0..FILTER_NAMES.len() {
+            let on = filter == self.filter;
+            layer.sprites.push((&assets.chip[usize::from(on)], at(filter_at(filter)), FILTER_SIZE));
+            let label = window::fit(font, FILTER_LABELS[filter], FILTER_SIZE[0] - 2.0);
+            let label_at =
+                offset(filter_at(filter), [((FILTER_SIZE[0] - font.width(&label)) / 2.0).floor(), ((FILTER_SIZE[1] - font.line_height()) / 2.0).floor()]);
+            layer.texts.push((label, at(label_at), if on { [255; 3] } else { SUMMARY_COLOR }));
             let tip = &self.filters.tooltips[filter];
             if hit == Some(Hit::Filter(filter)) && !tip.is_empty() {
                 window::tooltip(tooltip, chrome, font, tip, at(offset(filter_at(filter), [0.0, -20.0])), [255; 3]);
@@ -843,15 +842,11 @@ impl QuestWindow {
         let cursor = if self.typing { "|" } else { "" };
         let box_text = window::fit(font, &format!("{}{cursor}", self.search), w - 4.0);
         layer.texts.push((box_text, at([x + 2.0, y + ((h - font.line_height()) / 2.0).floor()]), [0, 0, 0]));
-        let look = match hit {
-            Some(Hit::Search) => 1 + usize::from(pointer.1),
-            _ => 0,
-        };
-        layer.sprites.push((&assets.search_button[look], at(SEARCH_BUTTON), SEARCH_BUTTON_SIZE));
-        for (tab, &top) in TAB_TOPS.iter().enumerate() {
-            let image = &assets.tabs[tab][usize::from(tab == self.tab)];
-            layer.sprites.push((image, at([0.0, top]), TAB_SIZE));
-        }
+        let look = usize::from(hit == Some(Hit::Search));
+        layer.sprites.push((&assets.chip[look], at(SEARCH_BUTTON), SEARCH_BUTTON_SIZE));
+        let go_at =
+            offset(SEARCH_BUTTON, [((SEARCH_BUTTON_SIZE[0] - font.width("Go")) / 2.0).floor(), ((SEARCH_BUTTON_SIZE[1] - font.line_height()) / 2.0).floor()]);
+        layer.texts.push(("Go".to_owned(), at(go_at), if look == 1 { [255; 3] } else { SUMMARY_COLOR }));
         // The rows: plain, picked or pointed at; the type icon, title and summary; the check and lock but on Waiting.
         let shown = self.shown(quests, texts);
         for (row, quest) in shown.iter().skip(self.scroll).take(ROWS).enumerate() {
@@ -937,7 +932,7 @@ impl QuestWindow {
         layer.sprites.push((base, at(DETAIL_BASE), base.size));
         let title_top = ((window::TITLE_HEIGHT - font.line_height()) / 2.0).floor();
         layer.texts.push((message(TITLE).to_owned(), at([BAR_TITLE, title_top]), [0, 0, 0]));
-        layer.sprites.push((&assets.detail, at(DETAIL_BACKGROUND), assets.detail.size));
+        layer.sprites.push((&assets.detail, at(DETAIL_BACKGROUND), [DETAIL_WIDTH, DETAIL_HEIGHT]));
         let title = if text.title.is_empty() { id.to_string() } else { text.title.clone() };
         let title = window::fit(font, &title, DETAIL_WIDTH - 8.0);
         layer.texts.push((title.clone(), at([((DETAIL_WIDTH - font.width(&title)) / 2.0).floor(), DETAIL_TITLE_TOP]), DETAIL_TITLE_COLOR));
@@ -1174,6 +1169,19 @@ mod tests {
         let end = 1_792_398_605; // 2026-10-19 08:30:05 UTC
         assert_eq!(deadline_line("Deadline", end, 39_600).as_deref(), Some("Deadline [2026/10/19 19:30]"));
         assert_eq!(deadline_line("Deadline", 0, 39_600), None);
+    }
+
+    #[test]
+    fn keeps_the_footer_search_and_icons_inside_the_window() {
+        // The baked background is the whole window: every control sits on it, none floats past its foot.
+        assert!(CLOSE[0] + CLOSE_SIZE[0] <= WIDTH && CLOSE[1] + CLOSE_SIZE[1] <= HEIGHT);
+        assert!(SHOW_BOX[1] + SHOW_BOX_SIZE[1] <= HEIGHT && SHOW_LABEL[1] < HEIGHT);
+        let [x, y, w, h] = SEARCH_BOX;
+        assert!(x + w <= WIDTH && y + h <= HEIGHT);
+        assert!(filter_at(5)[0] + FILTER_SIZE[0] < x && SEARCH_BUTTON[0] + SEARCH_BUTTON_SIZE[0] <= WIDTH);
+        // A row icon stays inside its row and clear of the title.
+        assert!(ICON[1] + ICON_SIZE[1] <= ROW[1] && ICON[0] + ICON_SIZE[0] < ROW_TITLE[0]);
+        assert_eq!([WIDTH, HEIGHT], [381.0, 466.0]);
     }
 
     #[test]
