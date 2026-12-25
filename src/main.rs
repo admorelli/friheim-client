@@ -3119,6 +3119,35 @@ fn confirm_text(messages: &[String], id: usize) -> String {
     }
 }
 
+/// Friheim central login guard: there is no active username/password login
+/// screen in this client. Any route that would land on it -- disconnect,
+/// back from character select or the server list, a cancelled question, an
+/// error box whose back scene is the login screen -- becomes a warning over
+/// `Scene::Quit` instead: read it, confirm, and the client closes (the
+/// launcher then reopens). The login form is never drawn, not even behind a
+/// message box. A ticket login in flight (`Waiting` with a wait box, which
+/// hides the login window) is the one exception and is left alone.
+fn login_route_guard(scene: Scene) -> Scene {
+    let alert = || Scene::Message(LAUNCHER_ONLY_ALERT.to_owned(), Box::new(Scene::Quit));
+    match scene {
+        Scene::Login => alert(),
+        // An error/warning box that would return to the login screen: keep
+        // its text as the warning, but confirming it closes the client.
+        Scene::Message(text, back) if matches!(*back, Scene::Login) => {
+            if text.trim().is_empty() {
+                alert()
+            } else {
+                Scene::Message(text, Box::new(Scene::Quit))
+            }
+        }
+        Scene::Confirm(_, _, back) if matches!(*back, Scene::Login) => alert(),
+        Scene::Prompt { back, .. } if matches!(*back, Scene::Login) => alert(),
+        // A quiet wait has no box, so it would draw the login window.
+        Scene::Waiting(Wait::Quiet, back) if matches!(*back, Scene::Login) => alert(),
+        scene => scene,
+    }
+}
+
 /// What a refused character's box closes onto: character select, not the make window.
 fn after_make_refused(scene: Scene) -> Scene {
     match scene {
@@ -5071,7 +5100,26 @@ impl App {
     /// without a launcher ticket: read it, confirm, and the client closes.
     fn launcher_only_alert(&mut self) {
         self.fields[1].clear();
-        self.scene = Scene::Message(LAUNCHER_ONLY_ALERT.to_owned(), Box::new(Scene::Quit));
+        self.scene = login_route_guard(Scene::Login);
+    }
+
+    /// Applies the central login guard to the current scene; true when it
+    /// changed, so the caller can redraw (and not let the same click or key
+    /// that landed here also confirm the warning).
+    fn guard_login_route(&mut self) -> bool {
+        let changed = match &self.scene {
+            Scene::Login => true,
+            Scene::Message(_, back) | Scene::Confirm(_, _, back) => matches!(**back, Scene::Login),
+            Scene::Prompt { back, .. } => matches!(**back, Scene::Login),
+            Scene::Waiting(Wait::Quiet, back) => matches!(**back, Scene::Login),
+            _ => false,
+        };
+        if changed {
+            let scene = std::mem::replace(&mut self.scene, Scene::Quit);
+            self.scene = login_route_guard(scene);
+            self.fields[1].clear();
+        }
+        changed
     }
 
     /// Friheim ticket login: no password reaches this client.
@@ -5625,6 +5673,15 @@ impl ApplicationHandler<NetEvent> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        // Friheim central login guard, before any input can act on a login
+        // scene. The event that landed here is swallowed (except redraws,
+        // which draw the warning) so it cannot also confirm the warning.
+        if !matches!(event, WindowEvent::RedrawRequested) && self.guard_login_route() {
+            if let Some(gpu) = &self.gpu {
+                gpu.window.request_redraw();
+            }
+            return;
+        }
         let Some(gpu) = &mut self.gpu else { return };
         if !matches!(event, WindowEvent::RedrawRequested) {
             self.frame_current = false;
@@ -5722,13 +5779,10 @@ impl ApplicationHandler<NetEvent> for App {
         if self.quitting {
             return event_loop.exit();
         }
-        // Friheim: landing on the client login screen (disconnect, back from
-        // character select, server-list cancel, ...) shows the launcher
-        // alert instead of a username/password form. A ticket login in
-        // flight (`Waiting`) and error boxes over the login screen are not
-        // interrupted; confirming those lands here and alerts then.
-        if matches!(self.scene, Scene::Login) {
-            self.launcher_only_alert();
+        // Friheim central login guard: any route that would land on the
+        // client login screen becomes a warning over `Scene::Quit` (see
+        // `login_route_guard`); the login form is never shown.
+        if self.guard_login_route() {
             if let Some(gpu) = &self.gpu {
                 gpu.window.request_redraw();
             }
@@ -7943,6 +7997,23 @@ mod tests {
         let select = Scene::CharSelect(Box::new(char_select::Select::new(Vec::new(), Vec::new(), 9)));
         assert!(matches!(pre_map_escape(&select, &[]), Some((text, Then::Quit)) if text == RETURN_TO_LAUNCHER_QUESTION));
         assert_eq!(confirm_text(&[], QUIT_MESSAGE), "Are you sure?");
+        // Friheim central login guard: every route to the login screen
+        // becomes a warning over Quit; a ticket login in flight is left alone.
+        assert!(matches!(login_route_guard(Scene::Login), Scene::Message(text, back) if text == LAUNCHER_ONLY_ALERT && matches!(*back, Scene::Quit)));
+        assert!(
+            matches!(login_route_guard(Scene::Message("Disconnected.".into(), Box::new(Scene::Login))), Scene::Message(text, back) if text == "Disconnected." && matches!(*back, Scene::Quit))
+        );
+        assert!(
+            matches!(login_route_guard(Scene::Message(String::new(), Box::new(Scene::Login))), Scene::Message(text, back) if text == LAUNCHER_ONLY_ALERT && matches!(*back, Scene::Quit))
+        );
+        assert!(
+            matches!(login_route_guard(Scene::Confirm("Quit?".into(), Then::Quit, Box::new(Scene::Login))), Scene::Message(text, back) if text == LAUNCHER_ONLY_ALERT && matches!(*back, Scene::Quit))
+        );
+        assert!(matches!(login_route_guard(Scene::Waiting(Wait::Quiet, Box::new(Scene::Login))), Scene::Message(_, back) if matches!(*back, Scene::Quit)));
+        assert!(
+            matches!(login_route_guard(Scene::Waiting(Wait::Login, Box::new(Scene::Login))), Scene::Waiting(Wait::Login, back) if matches!(*back, Scene::Login))
+        );
+        assert!(matches!(login_route_guard(Scene::CharSelect(Box::new(char_select::Select::new(Vec::new(), Vec::new(), 9)))), Scene::CharSelect(_)));
         // A refused name's box closes onto character select.
         assert!(matches!(after_make_refused(making), Scene::CharSelect(_)));
     }

@@ -72,6 +72,9 @@ impl App {
         let started = std::time::Instant::now();
         // The map packets since the last frame first, before anything moves.
         self.apply_frame_events();
+        // Friheim central login guard: never draw the login form, not even
+        // for one frame or behind a message box.
+        self.guard_login_route();
         // A font picked in Game Settings (or put back by Reset) draws from this frame on.
         if self.font.name() != self.graphics.font {
             self.font = Font::named(&self.graphics.font);
