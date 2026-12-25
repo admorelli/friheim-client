@@ -4,6 +4,7 @@ pub mod booking;
 pub mod bson;
 pub mod clientinfo;
 pub mod effect;
+pub mod friheim_log;
 pub mod gr2;
 pub mod grf;
 pub mod lua;

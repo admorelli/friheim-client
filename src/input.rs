@@ -3202,8 +3202,20 @@ impl App {
             // A warp is ground: the cell under the pointer, not the portal's own.
             WorldClick::Warp | WorldClick::Ground => {
                 let cell = game.ground_cell(cursor);
+                if rustnarok_client::friheim_log::debug_walk() {
+                    rustnarok_client::client_log!(
+                        "[debug-walk] world_press cursor={cursor:?} cell={cell:?} ctrl={ctrl} shift={shift} sitting={} in_room={in_room} right_down={}",
+                        game.player.sitting,
+                        self.right_down
+                    );
+                }
                 match (cell, ground_press(ctrl, shift, game.player.sitting, in_room, self.right_down, cell.is_some())) {
-                    (Some(cell), GroundAct::Walk) => drop(game.walk_toward(cell, now)),
+                    (Some(cell), GroundAct::Walk) => {
+                        let sent = game.walk_toward(cell, now);
+                        if rustnarok_client::friheim_log::debug_walk() {
+                            rustnarok_client::client_log!("[debug-walk] walk_toward cell={cell:?} sent={sent} walks={}", game.walks);
+                        }
+                    }
                     (Some(cell), GroundAct::Turn) => game.turn_to(cell),
                     _ => {}
                 }
@@ -3289,8 +3301,13 @@ impl App {
         }
         // A press the world takes is read with the frame (`ButtonRead`); the windows under it don't get it.
         if self.world_takes_press() {
+            if rustnarok_client::friheim_log::debug_walk() {
+                rustnarok_client::client_log!("[debug-walk] press taken by world cursor={cursor:?}");
+            }
             self.button.due = true;
             return;
+        } else if rustnarok_client::friheim_log::debug_walk() && matches!(self.scene, Scene::Game(_)) {
+            rustnarok_client::client_log!("[debug-walk] press NOT taken by world cursor={cursor:?}");
         }
         // The window drawn on top under the press (`top_at`) is the one that takes it.
         let top = match (&self.scene, &self.assets) {

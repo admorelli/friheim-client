@@ -616,7 +616,7 @@ pub fn map_emitters(grf: &Grf, map: &str) -> MapEmitters {
     let file = format!("data\\luafiles514\\lua files\\effecttool\\{name}.lub");
     let Ok(bytes) = grf.read(&file) else { return MapEmitters::default() };
     emitter_tables(bytes, name).unwrap_or_else(|error| {
-        eprintln!("{file}: {error}");
+        crate::client_log!("{file}: {error}");
         MapEmitters::default()
     })
 }
@@ -1903,11 +1903,11 @@ pub fn monster_sizes(grf: &Grf) -> HashMap<u16, f32> {
         match grf.read(path) {
             Ok(bytes) => {
                 if let Err(error) = merge_monster_sizes(&mut sizes, &bytes) {
-                    eprintln!("monster sizes ({path}): {error}");
+                    crate::client_log!("monster sizes ({path}): {error}");
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => eprintln!("monster sizes ({path}): {error}"),
+            Err(error) => crate::client_log!("monster sizes ({path}): {error}"),
         }
     }
     sizes
@@ -3453,7 +3453,7 @@ mod tests {
         let Some(grf) = Grf::for_tests() else { return };
         let started = std::time::Instant::now();
         let items = super::item_info(&grf).unwrap();
-        eprintln!("{} items in {:?}", items.len(), started.elapsed());
+        crate::client_log!("{} items in {:?}", items.len(), started.elapsed());
         assert!(items.len() > 5_000, "{} items", items.len());
         let jellopy = &items[&909];
         assert_eq!((jellopy.name.as_str(), jellopy.resource.as_str()), ("젤로피", "젤로피"));

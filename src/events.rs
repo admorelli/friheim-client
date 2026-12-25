@@ -1919,7 +1919,7 @@ impl App {
                 if let Some(whole) = game.captcha.as_mut().and_then(|check| check.add(&chunk)) {
                     let picture = captcha::decode_picture(whole);
                     if picture.is_none() {
-                        eprintln!("the captcha's picture isn't a compressed BMP");
+                        rustnarok_client::client_log!("the captcha's picture isn't a compressed BMP");
                     }
                     let check = game.captcha.as_mut().unwrap();
                     check.picture = picture.zip(gpu).map(|(picture, gpu)| gpu.texture(&picture, false));
@@ -2594,7 +2594,7 @@ impl App {
                 if let Some(gpu) = gpu {
                     match guild::decode_emblem(&data) {
                         Some(image) => _ = game.emblems.insert(guild, (version, Some(gpu.texture(&image, false)))),
-                        None => eprintln!("guild {guild}: emblem {version} isn't a compressed BMP"),
+                        None => rustnarok_client::client_log!("guild {guild}: emblem {version} isn't a compressed BMP"),
                     }
                 }
             }

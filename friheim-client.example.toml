@@ -1,0 +1,28 @@
+# Friheim client configuration.
+#
+# The client reads this file at startup (path from $FRIHEIM_CLIENT_CONFIG,
+# else ./friheim-client.toml in the working directory). Every setting is
+# optional; the RUSTNAROK_CLIENT_* environment variables still override it.
+# Unknown keys only warn in the log, they never stop the game.
+
+[log]
+# Always write a timestamped log file, no `tee` needed.
+enabled = true
+# Relative to the folder the client starts in (the project folder via
+# run-client.sh, so this is ~/Muse-Workspace/ro-vanilla/logs/client.log).
+path = "logs/client.log"
+# Rotate to client.log.old past this size (MiB), keeping one old file.
+max_mb = 5
+
+[debug]
+# [debug-walk] lines for click-to-move diagnosis.
+# Env override: RUSTNAROK_CLIENT_DEBUG_WALK=1 (or =0 to force off).
+walk = true
+# Keep the system cursor visible instead of the client's sprite cursor
+# (needed on Wayland setups where the sprite cursor does not show).
+# Env override: RUSTNAROK_CLIENT_SYSTEM_CURSOR=1 (or =0).
+system_cursor = true
+# Packet trace: "1" for first bytes, "full" for whole packets.
+# Off unless set; only honoured in play mode "all".
+# Env override: RUSTNAROK_CLIENT_TRACE.
+# trace = "1"

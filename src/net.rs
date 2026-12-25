@@ -630,7 +630,7 @@ impl CharSession {
             })()
             .unwrap_err();
             if crate::play::trace().is_some() {
-                eprintln!("char connection dropped: {error}");
+                crate::client_log!("char connection dropped: {error}");
             }
             on_event(CharEvent::Disconnected(error));
         });
@@ -874,9 +874,9 @@ fn trace_packet(arrow: &str, packet: &[u8]) {
     let now = u64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()).unwrap_or(0);
     if trace_marks(now, TRACED_AT.swap(now, Ordering::Relaxed), MARKED_AT.load(Ordering::Relaxed)) {
         MARKED_AT.store(now, Ordering::Relaxed);
-        eprintln!("# t {now}");
+        crate::client_log!("# t {now}");
     }
-    eprintln!("{}", trace_line(now % 100_000, arrow, packet, full));
+    crate::client_log!("{}", trace_line(now % 100_000, arrow, packet, full));
 }
 
 /// One trace line: the time column, the arrow, the packet ID, its length and its bytes (only the first 32 unless `full`).
@@ -908,7 +908,7 @@ fn undecoded() -> &'static HashMap<u16, &'static str> {
 /// the stream, so the next one still starts in the right place.
 fn decode_or_skip<T>(packet: &[u8], decode: fn(&[u8]) -> Option<T>) -> Option<T> {
     std::panic::catch_unwind(|| decode(packet)).unwrap_or_else(|_| {
-        eprintln!("skipped an unreadable packet {:#06x} ({} bytes)", u16_at(packet, 0), packet.len());
+        crate::client_log!("skipped an unreadable packet {:#06x} ({} bytes)", u16_at(packet, 0), packet.len());
         None
     })
 }

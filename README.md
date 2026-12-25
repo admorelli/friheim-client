@@ -410,6 +410,18 @@ Regenerate it whenever the server changes.
 
 </details>
 
+### Friheim log and debug config
+
+The client always writes a timestamped log file (missing images/tables, connection drops, debug lines), so no
+`tee` is needed. Settings live in `friheim-client.toml` — copy `friheim-client.example.toml`, or point
+`FRIHEIM_CLIENT_CONFIG` at a file; without one, defaults apply (log on, `logs/client.log`, rotate at 5 MiB to
+`client.log.old`). Debug flags in the same file: `[debug] walk` (`[debug-walk]` click-to-move lines),
+`system_cursor` (keep the OS cursor visible, for Wayland setups where the sprite cursor does not show) and
+`trace` (packet trace, as `RUSTNAROK_CLIENT_TRACE`). The `RUSTNAROK_CLIENT_DEBUG_WALK`,
+`RUSTNAROK_CLIENT_SYSTEM_CURSOR`, `RUSTNAROK_CLIENT_TRACE`, `RUSTNAROK_CLIENT_LOG` and
+`RUSTNAROK_CLIENT_LOG_PATH` environment variables still override the file. The first log line records the
+client version and the effective config.
+
 ### Tests
 
 ```bash

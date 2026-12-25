@@ -31,7 +31,7 @@ impl MapSession {
                 }
             };
             if crate::play::trace().is_some() {
-                eprintln!("map connection dropped: {error}");
+                crate::client_log!("map connection dropped: {error}");
             }
             on_event(MapEvent::Disconnected(error));
         });

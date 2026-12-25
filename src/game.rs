@@ -558,8 +558,17 @@ impl Game {
         let gat = &self.world.gat;
         let free = |cell: [i32; 2]| gat.walkable(cell) && !taken.contains(&cell);
         let reachable = |cell: [i32; 2]| world::find_path(gat, from, cell).is_some();
-        let Some(goal) = world::walk_goal(cell, from, free, reachable) else { return false };
+        let goal = world::walk_goal(cell, from, free, reachable);
         let busy = self.player.busy(clock);
+        if std::env::var_os("RUSTNAROK_CLIENT_DEBUG_WALK").is_some() {
+            rustnarok_client::client_log!(
+                "[debug-walk] walk_toward from={from:?} gat={}x{} target_walkable={} goal={goal:?} busy={busy}",
+                gat.width,
+                gat.height,
+                gat.walkable(cell)
+            );
+        }
+        let Some(goal) = goal else { return false };
         self.stored_walk.click(goal, busy, &mut self.pending).is_some_and(|goal| self.send_walk(goal, now))
     }
 
@@ -2981,7 +2990,7 @@ impl Game {
         let lines = self.talks.log_of(partner);
         match whisper::save_log(std::path::Path::new(whisper::SAVE_FOLDER), partner, &lines) {
             Ok(path) => self.chat_line(format!("{} is Saved.", path.display()), [0, 255, 0]),
-            Err(error) => eprintln!("1:1 chat not saved: {error}"),
+            Err(error) => rustnarok_client::client_log!("1:1 chat not saved: {error}"),
         }
     }
 
@@ -3860,7 +3869,7 @@ impl Game {
         let Some(room) = &self.room else { return };
         match room.save(&std::env::current_dir().unwrap_or_default().join(chatroom::SAVE_FOLDER)) {
             Ok(path) => self.chat_line(format!("{} is Saved.", path.display()), CHAT_SELF),
-            Err(error) => eprintln!("room talk not saved: {error}"),
+            Err(error) => rustnarok_client::client_log!("room talk not saved: {error}"),
         }
     }
 

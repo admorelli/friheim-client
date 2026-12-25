@@ -321,7 +321,7 @@ pub struct Data {
 impl Data {
     pub fn load(grf: &Grf) -> Self {
         let tables = lua::pet_tables(grf).unwrap_or_else(|error| {
-            eprintln!("no pet tables: {error}");
+            rustnarok_client::client_log!("no pet tables: {error}");
             PetTables::default()
         });
         let codepage = rustnarok_client::net::data_codepage();

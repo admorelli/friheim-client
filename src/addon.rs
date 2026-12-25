@@ -53,11 +53,11 @@ pub(crate) fn start(data: &Path, proxy: EventLoopProxy<NetEvent>) {
     let mut child = match Command::new(&program).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn() {
         Ok(child) => child,
         Err(error) => {
-            eprintln!("add-on {}: {error}", program.display());
+            rustnarok_client::client_log!("add-on {}: {error}", program.display());
             return;
         }
     };
-    eprintln!("add-on started: {}", program.display());
+    rustnarok_client::client_log!("add-on started: {}", program.display());
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return };
     // Its own writer, so an add-on that stops reading can't stall the game.
     // ponytail: unbounded; NPC chat is a few lines a minute.
@@ -79,11 +79,11 @@ pub(crate) fn start(data: &Path, proxy: EventLoopProxy<NetEvent>) {
                         break;
                     }
                 }
-                Err(error) => eprintln!("add-on: {error}: {line}"),
+                Err(error) => rustnarok_client::client_log!("add-on: {error}: {line}"),
             }
         }
         let _ = child.wait();
-        eprintln!("add-on stopped");
+        rustnarok_client::client_log!("add-on stopped");
         TO_ADDON.lock().unwrap().take();
     });
 }

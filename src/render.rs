@@ -356,7 +356,7 @@ impl Gpu {
     /// region's data has other files) is said on stderr and stands as a blank pixel, so the client still starts.
     pub fn load_texture(&self, grf: &Grf, path: &str, smooth: bool) -> Texture {
         self.try_load_texture(grf, path, smooth).unwrap_or_else(|error| {
-            eprintln!("missing image: {error}");
+            rustnarok_client::client_log!("missing image: {error}");
             self.texture(&RgbaImage::new(1, 1), false)
         })
     }

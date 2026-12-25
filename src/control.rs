@@ -361,7 +361,7 @@ pub fn listen(proxy: EventLoopProxy<NetEvent>) {
     let _ = net::PACKET_HOOK.set(packet_seen);
     let _ = net::SENT_HOOK.set(packet_sent);
     ON.store(true, Ordering::Relaxed);
-    eprintln!("control socket at {}", path.display());
+    rustnarok_client::client_log!("control socket at {}", path.display());
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let (proxy, token) = (proxy.clone(), token.clone());

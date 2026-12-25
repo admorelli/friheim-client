@@ -48,9 +48,10 @@ pub fn mode() -> Grade {
 pub fn trace() -> Option<bool> {
     static TRACE: OnceLock<Option<bool>> = OnceLock::new();
     *TRACE.get_or_init(|| {
-        let trace = traced(mode(), std::env::var("RUSTNAROK_CLIENT_TRACE").ok().as_deref());
-        if trace.is_none() && std::env::var_os("RUSTNAROK_CLIENT_TRACE").is_some() {
-            eprintln!("RUSTNAROK_CLIENT_TRACE is off: a trace shows more than the screen, and the play mode is {}", mode().mode());
+        let configured = std::env::var("RUSTNAROK_CLIENT_TRACE").ok().or_else(|| crate::friheim_log::config().trace);
+        let trace = traced(mode(), configured.as_deref());
+        if trace.is_none() && configured.is_some() {
+            crate::client_log!("RUSTNAROK_CLIENT_TRACE is off: a trace shows more than the screen, and the play mode is {}", mode().mode());
         }
         trace
     })

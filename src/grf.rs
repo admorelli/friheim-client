@@ -97,7 +97,7 @@ impl Grf {
         let path = std::env::var("RUSTNAROK_CLIENT_GRF").unwrap_or_else(|_| "data.grf".into());
         match Self::open(&path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                eprintln!("skipped: no {path}");
+                crate::client_log!("skipped: no {path}");
                 None
             }
             grf => Some(grf.unwrap_or_else(|error| panic!("{path}: {error}"))),
@@ -131,7 +131,7 @@ impl Grf {
             Self { archives: Vec::new(), files: Files::default(), overlay: HashMap::new(), decrypt, skin: Default::default(), aliases: HashMap::new() };
         for (_, name) in listed {
             if let Err(error) = grf.add_archive(&folder.join(&name)) {
-                eprintln!("{name}: {error}");
+                crate::client_log!("{name}: {error}");
             }
         }
         if grf.archives.is_empty() {
@@ -548,7 +548,7 @@ mod tests {
                 _ => {}
             }
         }
-        eprintln!("{} files, read {sprites} sprites and {maps} ground files", paths.len());
+        crate::client_log!("{} files, read {sprites} sprites and {maps} ground files", paths.len());
         assert!(paths.len() > 200_000 && sprites > 20);
     }
 

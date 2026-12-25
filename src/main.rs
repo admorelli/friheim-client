@@ -11,7 +11,7 @@
 //! nearest monster in view), `RUSTNAROK_CLIENT_SAY=<text>[|<text>...]` (type each into the chat a second after entering, e.g.
 //! GM commands or /organize; `RUSTNAROK_CLIENT_SAY_AT` seconds in instead),
 //! `RUSTNAROK_CLIENT_PICKUP=1` (pick up the nearest item once one lies around), `RUSTNAROK_CLIENT_INVENTORY=1` (open the inventory),
-//! `RUSTNAROK_CLIENT_CURSOR=x,y` (where the pointer starts, to see hover labels in screenshots),
+//! `RUSTNAROK_CLIENT_CURSOR=x,y` (where the pointer starts, to see hover labels in screenshots), RUSTNAROK_CLIENT_SYSTEM_CURSOR=1 (keep the system cursor visible instead of the client's own),
 //! `RUSTNAROK_CLIENT_CAMERA=yaw,pitch,zoom` (the camera turned, in degrees and zoom units, on every map),
 //! `RUSTNAROK_CLIENT_WEAR=1` (put on every piece of equipment carried, once the inventory is in), `RUSTNAROK_CLIENT_EQUIPMENT=1` (open
 //! the equipment window), `RUSTNAROK_CLIENT_SHOT_LOADING=1` (screenshot the loading screen instead of the game),
@@ -5516,8 +5516,11 @@ impl ApplicationHandler<NetEvent> for App {
         let window = event_loop.create_window(attributes.with_visible(!cfg!(windows))).expect("create window");
         let started = self.gpu_start.take().and_then(|thread| thread.join().ok()).unwrap_or_else(render::start);
         let mut gpu = Gpu::new(Arc::new(window), started);
-        // The client draws its own cursor.
-        gpu.window.set_cursor_visible(false);
+        // The client draws its own cursor, unless asked to keep the system one (a fallback where the
+        // sprite cursor does not show, e.g. some Wayland setups).
+        if !rustnarok_client::friheim_log::system_cursor() {
+            gpu.window.set_cursor_visible(false);
+        }
         // Hangul is typed through the input method.
         gpu.window.set_ime_allowed(true);
         // Black while the images load.
@@ -5952,12 +5955,15 @@ fn set_langtype(connection: Option<&rustnarok_client::clientinfo::Connection>) {
 }
 
 fn main() {
+    // Friheim: config + always-on timestamped log file (friheim-client.toml).
+    rustnarok_client::friheim_log::init();
     std::sync::LazyLock::force(&START);
     // Every panic, also a caught one (a packet skipped), goes to crash.log in the settings folder with its backtrace:
     // a bundled app's stderr goes nowhere. Over 1 MB it moves to crash.log.old, so a stream of unreadable packets
     // can't fill the disk.
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        rustnarok_client::friheim_log::write(format_args!("panic: {info}"));
         if let Some(path) = settings_path("crash.log") {
             let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
             let thread = std::thread::current().name().unwrap_or("unnamed").to_owned();
@@ -5988,7 +5994,7 @@ fn main() {
     if overlay != "none" {
         let found = grf.add_overlay(std::path::Path::new(&overlay));
         if found > 0 {
-            eprintln!("{found} files from the data folder at {overlay}");
+            rustnarok_client::client_log!("{found} files from the data folder at {overlay}");
         }
     }
     // Before any table loads, as a Thai client's tables are in Thai; the login sets it again for the connection picked.
@@ -6008,56 +6014,56 @@ fn main() {
     // ponytail: without the translation's achievements.lub the window lists nothing and names achievements by ID.
     let achievement_info = lua::achievements(&grf).unwrap_or_default();
     let synthesis_boxes = lua::synthesis_boxes(&grf).unwrap_or_else(|error| {
-        eprintln!("no laphine synthesis table: {error}");
+        rustnarok_client::client_log!("no laphine synthesis table: {error}");
         HashMap::new()
     });
     let upgrade_boxes = lua::upgrade_boxes(&grf).unwrap_or_else(|error| {
-        eprintln!("no laphine upgrade table: {error}");
+        rustnarok_client::client_log!("no laphine upgrade table: {error}");
         HashMap::new()
     });
     let title_names = lua::titles(&grf).unwrap_or_default();
     let random_option_texts = lua::random_options(&grf).unwrap_or_else(|error| {
-        eprintln!("random option texts: {error}");
+        rustnarok_client::client_log!("random option texts: {error}");
         HashMap::new()
     });
     let job_names = lua::job_names(&grf).unwrap_or_else(|error| {
-        eprintln!("no NPC/monster sprite names: {error}");
+        rustnarok_client::client_log!("no NPC/monster sprite names: {error}");
         HashMap::new()
     });
     let monster_sizes = lua::monster_sizes(&grf);
     let shadow_factors = lua::shadow_factors(&grf).unwrap_or_else(|error| {
-        eprintln!("no shadow table: {error}");
+        rustnarok_client::client_log!("no shadow table: {error}");
         HashMap::new()
     });
     let location_radii = lua::location_radii(&grf).unwrap_or_else(|error| {
-        eprintln!("no NPC location radii: {error}");
+        rustnarok_client::client_log!("no NPC location radii: {error}");
         HashMap::new()
     });
     let items = lua::item_info(&grf).unwrap_or_else(|error| {
-        eprintln!("no item names: {error}");
+        rustnarok_client::client_log!("no item names: {error}");
         HashMap::new()
     });
     let card_names = inventory::CardNames::load(&grf);
     let card_pictures = iteminfo::CardPictures::load(&grf);
     let battlegrounds = lua::entry_queue(&grf).unwrap_or_else(|error| {
-        eprintln!("no battleground list: {error}");
+        rustnarok_client::client_log!("no battleground list: {error}");
         Vec::new()
     });
     // ItemDBNameTbl is shared with the enchant window: it calls lua::item_db_names on the same file.
     let item_names = grf.read(lua::ITEM_DB_NAMES).and_then(lua::item_db_names).unwrap_or_else(|error| {
-        eprintln!("no item name table: {error}");
+        rustnarok_client::client_log!("no item name table: {error}");
         HashMap::new()
     });
     let reforms = grf.read(lua::ITEM_REFORM).and_then(|bytes| lua::reform_table(bytes, &item_names)).unwrap_or_else(|error| {
-        eprintln!("no item reform list: {error}");
+        rustnarok_client::client_log!("no item reform list: {error}");
         HashMap::new()
     });
     let enchant_tables = lua::enchants(&grf).unwrap_or_else(|error| {
-        eprintln!("no enchant tables: {error}");
+        rustnarok_client::client_log!("no enchant tables: {error}");
         HashMap::new()
     });
     let styling_shop = lua::load_styling_shop(&grf).unwrap_or_else(|error| {
-        eprintln!("no styling shop: {error}");
+        rustnarok_client::client_log!("no styling shop: {error}");
         lua::StylingShop::default()
     });
     // RUSTNAROK_CLIENT_ATTENDANCE=<file> reads the attendance check's event from that file (a scenario's own).
@@ -6072,11 +6078,11 @@ fn main() {
         Err(_) => lua::packages(&grf),
     };
     let packages = std::rc::Rc::new(packages.unwrap_or_else(|error| {
-        eprintln!("no package boxes: {error}");
+        rustnarok_client::client_log!("no package boxes: {error}");
         HashMap::new()
     }));
     let messages = messages::load(&grf).unwrap_or_else(|error| {
-        eprintln!("no client messages: {error}");
+        rustnarok_client::client_log!("no client messages: {error}");
         Vec::new()
     });
     let indoor = rustnarok_client::map::indoor_maps(&grf).unwrap_or_default();
@@ -6090,21 +6096,21 @@ fn main() {
         settings_path("camera").and_then(|path| std::fs::read_to_string(path).ok()).map_or_else(SavedView::default, |text| SavedView::parse(&text))
     };
     let pc_job_names = lua::pc_job_names(&grf).unwrap_or_else(|error| {
-        eprintln!("no job names: {error}");
+        rustnarok_client::client_log!("no job names: {error}");
         HashMap::new()
     });
     let agit_names = lua::agit_names(&grf).unwrap_or_else(|error| {
-        eprintln!("no castle names: {error}");
+        rustnarok_client::client_log!("no castle names: {error}");
         HashMap::new()
     });
     let map_names = rustnarok_client::map::map_names(&grf).unwrap_or_default();
     let help_lines = lua::help_lines(&grf).unwrap_or_default();
     let skill_descriptions = lua::skill_descriptions(&grf).unwrap_or_else(|error| {
-        eprintln!("no skill descriptions: {error}");
+        rustnarok_client::client_log!("no skill descriptions: {error}");
         HashMap::new()
     });
     let skill_info = lua::skill_info(&grf).unwrap_or_else(|error| {
-        eprintln!("no skill names: {error}");
+        rustnarok_client::client_log!("no skill names: {error}");
         HashMap::new()
     });
     let skill_trees = lua::skill_trees(&grf).unwrap_or_default();
@@ -6112,11 +6118,11 @@ fn main() {
     let navi_tables = lua::navigation(&grf).unwrap_or_default();
     let status_icon_files = lua::status_icons(&grf).unwrap_or_default();
     let state_infos = lua::state_info(&grf).unwrap_or_else(|error| {
-        eprintln!("no status icon descriptions: {error}");
+        rustnarok_client::client_log!("no status icon descriptions: {error}");
         HashMap::new()
     });
     let mut look_tables = lua::look_tables(&grf).unwrap_or_else(|error| {
-        eprintln!("no equipment sprite names: {error}");
+        rustnarok_client::client_log!("no equipment sprite names: {error}");
         LookTables::default()
     });
     look_tables.item_views = items.iter().map(|(&id, info)| (id, info.class_num)).collect();
