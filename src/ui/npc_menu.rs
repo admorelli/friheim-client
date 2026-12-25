@@ -28,6 +28,11 @@ const BAND: f32 = 15.0;
 const LIST_AT: [f32; 2] = [12.0, 26.0];
 const LIST_LESS: [f32; 2] = [24.0, 55.0];
 const LIST_FILL: [u8; 4] = [0xF0, 0xF0, 0xF0, 0xFF];
+/// The opaque backing inside the frame's 14 px edges, behind the list: the sys box's middle is the chrome's
+/// translucent panel body, so without it the strips over and under the list (the footer the OK and Cancel
+/// buttons sit on) showed the world through, while the list itself is opaque.
+const BACKING_FILL: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
+const FRAME_EDGE: f32 = 14.0;
 /// The text's left inside the list.
 const TEXT_X: f32 = 3.0;
 /// The warp list's heading, in the strip over the list.
@@ -68,23 +73,32 @@ fn list_box(count: usize) -> [f32; 4] {
     [LIST_AT[0], LIST_AT[1], width - LIST_LESS[0], height - LIST_LESS[1]]
 }
 
+/// The backing inside the frame's edges for `count` items: it covers the strip over the list and the footer
+/// strip under it, down to the bottom edge piece the buttons overlap.
+fn backing_box(count: usize) -> [f32; 4] {
+    let [width, height] = size(count);
+    [FRAME_EDGE, FRAME_EDGE, width - 2.0 * FRAME_EDGE, height - 2.0 * FRAME_EDGE]
+}
+
 /// Where OK and Cancel go inside a window of `count` items.
 fn buttons(count: usize) -> [[f32; 2]; 2] {
     let [width, height] = size(count);
     [[width - OK_LEFT, height - BUTTONS_UP], [width - CANCEL_LEFT, height - BUTTONS_UP]]
 }
 
-/// The list's fill, a light grey, and the selected row's band on it, pixel (14, 10) of colorchip.bmp (white without it).
+/// The list's fill, a light grey, the selected row's band on it, pixel (14, 10) of colorchip.bmp (white without
+/// it), and the opaque backing behind the list.
 pub struct Assets {
     pub list: Texture,
     pub band: Texture,
+    pub backing: Texture,
 }
 
 impl Assets {
     pub fn load(gpu: &Gpu, grf: &Grf) -> Self {
         let chip = crate::render::load_image(grf, &format!("{UI}colorchip.bmp")).ok().and_then(|image| image.get_pixel_checked(14, 10).map(|pixel| pixel.0));
         let [list, band] = fills(chip);
-        Self { list: gpu.solid(list), band: gpu.solid(band) }
+        Self { list: gpu.solid(list), band: gpu.solid(band), backing: gpu.solid(BACKING_FILL) }
     }
 }
 
@@ -252,6 +266,8 @@ impl Menu {
     pub fn draw<'a>(&self, layer: &mut Layer<'a>, chrome: &'a Chrome, frame: &'a pickup::Assets, assets: &'a Assets, corner: [f32; 2], font: &Font) {
         let [width, height] = self.size();
         pickup::draw_sysbox(layer, chrome, frame, [corner[0], corner[1], width, height]);
+        let [backing_x, backing_y, backing_width, backing_height] = backing_box(self.sized());
+        layer.sprites.push((&assets.backing, [corner[0] + backing_x, corner[1] + backing_y], [backing_width, backing_height]));
         if let Some((heading, _)) = &self.warp {
             layer.texts.push((heading.clone(), [corner[0] + HEADING_AT[0], corner[1] + HEADING_AT[1]], [0, 0, 0]));
         }
@@ -311,6 +327,21 @@ mod tests {
         assert_eq!((size(6), buttons(6)[0]), ([280.0, 152.0], [188.0, 128.0]));
         assert_eq!((size(15), size(20)), ([280.0, 296.0], [280.0, 296.0]));
         assert_eq!(list_box(6), [12.0, 26.0, 256.0, 97.0]);
+    }
+
+    #[test]
+    fn the_backing_covers_the_footer_under_the_list() {
+        // Two items, the smallest window: the list ends at 91 and the backing runs to the bottom edge piece
+        // at 106, so the footer strip the buttons sit on is opaque, not the translucent sys box middle.
+        assert_eq!(backing_box(2), [14.0, 14.0, 252.0, 92.0]);
+        let [_, list_y, _, list_height] = list_box(2);
+        assert_eq!((list_y + list_height, backing_box(2)[1] + backing_box(2)[3]), (91.0, 106.0));
+        assert!(buttons(2).iter().all(|&[x, y]| x >= 14.0 && x + BUTTON[0] <= WIDTH - 4.0 && y >= 91.0 && y < 106.0));
+        // The tallest menu keeps the same 15 px footer strip under its list.
+        let [_, list_y, _, list_height] = list_box(15);
+        assert_eq!(backing_box(15), [14.0, 14.0, 252.0, 268.0]);
+        assert_eq!(backing_box(15)[1] + backing_box(15)[3] - (list_y + list_height), 15.0);
+        assert_eq!(BACKING_FILL[3], 0xFF);
     }
 
     #[test]
