@@ -4,7 +4,7 @@
 //!
 //! Dev switches: `RUSTNAROK_CLIENT_GRF` (data.grf path, or a client folder's DATA.INI), `RUSTNAROK_CLIENT_SERVER` (login server, over the data folder's
 //! clientinfo.xml and the default 127.0.0.1:6900),
-//! `RUSTNAROK_CLIENT_LOGIN=user:password` (fill in and submit on start), `RUSTNAROK_CLIENT_AUTOSTART=<slot>` (then pick the saved
+//! `RUSTNAROK_CLIENT_AUTOSTART=<slot>` (then pick the saved
 //! server, or the first, and play that slot; any other value stops at character select), `RUSTNAROK_CLIENT_PIN=<4 digits>` (enter that PIN when
 //! the char server asks), `RUSTNAROK_CLIENT_WALK=x,y` (walk there a second after entering the map),
 //! `RUSTNAROK_CLIENT_TALK=<name>[:<n>]` (talk to that NPC, pressing "next" or "close" up to n times), `RUSTNAROK_CLIENT_ATTACK=1` (attack the
@@ -760,8 +760,10 @@ const SAVE_ID_COLOR: [u8; 3] = [0x33, 0x33, 0x33];
 /// A switched-off button's label.
 const DIMMED_LABEL_COLOR: [u8; 3] = [0x99, 0x99, 0x99];
 /// An ID under 4 bytes and a password under 6 aren't sent: "%d or more" lines.
-const ID_TOO_SHORT: (usize, usize) = (3029, 4);
-const PASSWORD_TOO_SHORT: (usize, usize) = (3030, 6);
+/// Friheim: sign-in only happens in the launcher (Argon2id/SSO there, one-time ticket here).
+/// Landing on the client login screen shows this alert; confirming it closes the client.
+const LAUNCHER_ONLY_ALERT: &str =
+    "Sign-in happens in the Friheim launcher, not in the game client.\n\nPlease open the Friheim launcher, sign in there and press Play.";
 const BUTTON_SOUND: &str = "버튼소리.wav";
 const SERVER_LIST: [f32; 2] = [10.0, 22.0];
 const SERVER_ROW: [f32; 2] = [260.0, 18.0];
@@ -3424,6 +3426,18 @@ impl Assets {
 }
 
 /// The login window's top-left: (W − 640) / 2 + 185 across, 300·H/480 down.
+/// Reads and deletes the launcher's one-time ticket file
+/// (`username\nticket\n`, mode 0600 in the launcher sandbox).
+fn friheim_ticket_from_file() -> Option<(String, String)> {
+    let path = std::env::var_os("FRIHEIM_TICKET_FILE").unwrap_or_else(|| ".friheim-ticket".into());
+    let text = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    let mut lines = text.lines();
+    let username = lines.next()?.trim().to_string();
+    let ticket = lines.next()?.trim().to_string();
+    (!username.is_empty() && ticket.len() >= 32).then_some((username, ticket))
+}
+
 fn login_position() -> [f32; 2] {
     escape::menu_origin(screen())
 }
@@ -3463,17 +3477,6 @@ fn login_part(layout: &LoginLayout, local: [f32; 2], list_open: bool) -> Option<
     ];
     let picture_parts = picture_parts.into_iter().filter(|_| layout.picture);
     picture_parts.chain(parts).find(|((corner, size), _)| contains(*corner, *size, local)).map(|(_, part)| part)
-}
-
-/// What stops a login before it's sent: the line to show and its number (4 for an ID, 6 for a password).
-fn login_refusal(id: &str, password: &str) -> Option<(usize, usize)> {
-    if id.len() < ID_TOO_SHORT.1 {
-        Some(ID_TOO_SHORT)
-    } else if password.len() < PASSWORD_TOO_SHORT.1 {
-        Some(PASSWORD_TOO_SHORT)
-    } else {
-        None
-    }
 }
 
 /// The system clipboard's text up to its first line break, for a one-line box.
@@ -5013,29 +5016,32 @@ impl App {
         self.scene = Scene::Message(text.into(), Box::new(back));
     }
 
-    /// The Login button or Enter: the button's sound, then an ID under 4 bytes or a password under 6 says so and stays;
-    /// else the login goes out.
+    /// Friheim: there is no username/password login in this client. The login
+    /// window's Start button (or Enter) only shows the launcher alert, and
+    /// confirming it closes the client (`Scene::Quit` under the message).
     fn submit_login(&mut self) {
         if let Some(audio) = &mut self.audio {
             audio.play(&self.grf, BUTTON_SOUND, 1.0);
         }
-        if let Some((id, least)) = login_refusal(&self.fields[0], &self.fields[1]) {
-            let text = rustnarok_client::messages::fill(&self.message_text(id), &[&least]);
-            self.message(text, Scene::Login);
-            return;
-        }
-        self.send_login();
+        self.launcher_only_alert();
     }
 
-    /// Sends the login (the dev switch's too, which skips the button's checks).
-    fn send_login(&mut self) {
+    /// The alert shown whenever the client would land on its login screen
+    /// without a launcher ticket: read it, confirm, and the client closes.
+    fn launcher_only_alert(&mut self) {
+        self.fields[1].clear();
+        self.scene = Scene::Message(LAUNCHER_ONLY_ALERT.to_owned(), Box::new(Scene::Quit));
+    }
+
+    /// Friheim ticket login: no password reaches this client.
+    fn send_ticket_login(&mut self, ticket: String) {
         self.wait(Wait::Login);
         let proxy = self.proxy.clone();
-        let [id, password] = self.fields.clone();
+        let id = self.fields[0].clone();
         let (server, version) = self.login_server();
         set_langtype(self.connections.get(self.connection));
         std::thread::spawn(move || {
-            let _ = proxy.send_event(NetEvent::Login(net::login(&server, version, &id, &password)));
+            let _ = proxy.send_event(NetEvent::Login(net::login_with_ticket(&server, version, &id, &ticket)));
         });
     }
 
@@ -5540,9 +5546,12 @@ impl ApplicationHandler<NetEvent> for App {
         self.assets = Some(Assets::load(&gpu, &self.grf, &self.font, &self.messages, background));
         self.gpu = Some(gpu);
 
-        if let Some((id, password)) = std::env::var("RUSTNAROK_CLIENT_LOGIN").ok().as_deref().and_then(|login| login.split_once(':')) {
-            self.fields = [id.into(), password.into()];
-            self.send_login();
+        if let Some((username, ticket)) = friheim_ticket_from_file() {
+            self.fields = [username.into(), String::new()];
+            self.send_ticket_login(ticket);
+        } else {
+            // No launcher ticket: no username/password fallback, ever.
+            self.launcher_only_alert();
         }
     }
 
@@ -5668,6 +5677,17 @@ impl ApplicationHandler<NetEvent> for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if self.quitting {
             return event_loop.exit();
+        }
+        // Friheim: landing on the client login screen (disconnect, back from
+        // character select, server-list cancel, ...) shows the launcher
+        // alert instead of a username/password form. A ticket login in
+        // flight (`Waiting`) and error boxes over the login screen are not
+        // interrupted; confirming those lands here and alerts then.
+        if matches!(self.scene, Scene::Login) {
+            self.launcher_only_alert();
+            if let Some(gpu) = &self.gpu {
+                gpu.window.request_redraw();
+            }
         }
         if self.window_place.touched() {
             self.window_changed();
@@ -6156,12 +6176,6 @@ fn main() {
     let quest_texts = quest::texts(&grf);
     let quest_filters = quest::Filters::load(&grf);
     let sound = sound::Settings::load();
-    let mut graphics = options::GraphicsSettings::load();
-    // A saved skin no longer there (or named in another case) is the basic look again, and forgotten.
-    if !game_settings::skins().contains(&graphics.skin) {
-        graphics.skin.clear();
-    }
-    grf.set_skin(&graphics.skin, &game_settings::skin_folder(&graphics.skin));
     set_ui_rows(graphics.ui_rows());
     let font = Font::named(&graphics.font);
     let keybinds = shortcuts::Shortcuts::load(&grf);
@@ -7816,15 +7830,6 @@ mod tests {
         assert_eq!(part(20.0, 15.0, false), None);
         assert_eq!(part(14.0, 105.0, false), None);
         assert_eq!(part(20.0, 40.0, true), None);
-    }
-
-    #[test]
-    fn refuses_short_ids_and_passwords() {
-        assert_eq!(login_refusal("abc", "secret1"), Some((3029, 4)));
-        assert_eq!(login_refusal("abcd", "12345"), Some((3030, 6)));
-        assert_eq!(login_refusal("abcd", "123456"), None);
-        // Bytes, not characters: two Korean letters are 6 bytes.
-        assert_eq!(login_refusal("가나", "123456"), None);
     }
 
     #[test]

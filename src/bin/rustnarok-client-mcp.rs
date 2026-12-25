@@ -248,8 +248,8 @@ impl Server {
         if let Some(path) = account_file {
             let which = arguments["account"].as_str().unwrap_or_default();
             let contents = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
-            let (user, password) = account(&contents, which).ok_or_else(|| format!("{path} has no `username{which}:` and `password{which}:` lines"))?;
-            command.env("RUSTNAROK_CLIENT_LOGIN", format!("{user}:{password}"));
+            let (_user, _password) = account(&contents, which).ok_or_else(|| format!("{path} has no `username{which}:` and `password{which}:` lines"))?;
+            // Friheim: no username/password login in the client; only a launcher ticket signs in.
             command.env("RUSTNAROK_CLIENT_AUTOSTART", slot.map_or_else(|| "select".to_owned(), |slot| slot.to_string()));
         }
         self.child = Some(command.spawn().map_err(|error| format!("{}: {error}", game.display()))?);

@@ -26,18 +26,6 @@ fn reads_guild_member_records() {
 }
 
 #[test]
-fn encodes_login_request() {
-    let packet = encode_login(55, "tester", "a-password-longer-than-twenty-three");
-    assert_eq!(packet.len(), 55);
-    assert_eq!(&packet[..2], &[0x64, 0x00]);
-    assert_eq!(&packet[2..6], &55u32.to_le_bytes(), "clientinfo.xml's version");
-    assert_eq!(&packet[6..13], b"tester\0");
-    // Truncated to 23 bytes, keeping the terminating NUL.
-    assert_eq!(packet[30 + 22], b'-');
-    assert_eq!(packet[30 + 23], 0);
-}
-
-#[test]
 fn asks_and_answers_through_booking_posts() {
     assert_eq!(encode_pair(CZ_PARTY_REQ_MASTER_TO_JOIN, 150004, 2000001), [0xE6, 0x0A, 0xF4, 0x49, 2, 0, 0x81, 0x84, 0x1E, 0]);
     let mut asked = vec![0u8; 38];
@@ -103,12 +91,12 @@ fn fails_a_login_reply_too_short_to_read() {
     let address = listener.local_addr().unwrap().to_string();
     std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
-        stream.read_exact(&mut [0u8; 55]).unwrap();
+        stream.read_exact(&mut [0u8; 92 + 32]).unwrap(); // ticket login packet
         // AC_ACCEPT_LOGIN that ends after its length.
         let [low, high] = AC_ACCEPT_LOGIN.to_le_bytes();
         stream.write_all(&[low, high, 4, 0]).unwrap();
     });
-    assert!(matches!(login(&address, 0, "user", "password"), Err(LoginError::Io(_))));
+    assert!(matches!(login_with_ticket(&address, 0, "user", &"t".repeat(32)), Err(LoginError::Io(_))));
 }
 
 #[test]
@@ -2969,13 +2957,14 @@ fn decodes_packetver_20250402() {
     assert_eq!((goods[0].item, goods[0].costs.clone(), goods[0].index), (984, vec![(756, 5)], 1));
 }
 
-/// Against a running rathena: `RUSTNAROK_CLIENT_TEST_ACCOUNT=user:password cargo test -- --ignored`.
+/// Against a running Friheim server: `RUSTNAROK_CLIENT_TEST_TICKET=user:ticket cargo test -- --ignored`
+/// (ticket minted by the launcher/API; the client has no password login).
 #[test]
 #[ignore]
 fn logs_into_local_rathena() {
-    let account = std::env::var("RUSTNAROK_CLIENT_TEST_ACCOUNT").unwrap();
-    let (user, password) = account.split_once(':').unwrap();
-    let accepted = login("127.0.0.1:6900", 0, user, password).unwrap();
+    let account = std::env::var("RUSTNAROK_CLIENT_TEST_TICKET").unwrap();
+    let (user, ticket) = account.split_once(':').unwrap();
+    let accepted = login_with_ticket("127.0.0.1:6900", 20250402, user, ticket).unwrap();
     assert!(!accepted.char_servers.is_empty());
 
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -3021,7 +3010,7 @@ fn logs_into_local_rathena() {
     assert!(!matches!(first, MapEvent::Disconnected(_)), "{first:?}");
     drop(map);
 
-    assert!(matches!(login("127.0.0.1:6900", 0, user, "wrong password"), Err(LoginError::Refused(1, _))));
+    assert!(login_with_ticket("127.0.0.1:6900", 20250402, user, &"x".repeat(32)).is_err(), "a bogus ticket is refused");
 }
 
 #[test]

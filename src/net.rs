@@ -55,6 +55,7 @@ pub fn set_packetver(version: u32) {
     PACKETVER.store(version, Ordering::Relaxed);
 }
 
+const CA_SSO_LOGIN_REQ: u16 = 0x0825;
 const CA_LOGIN: u16 = 0x0064;
 const AC_ACCEPT_LOGIN: u16 = 0x0AC4;
 const AC_REFUSE_LOGIN: u16 = 0x083E;
@@ -102,19 +103,48 @@ impl From<io::Error> for LoginError {
     }
 }
 
-/// Logs in at `address`, saying the client is `version` (clientinfo.xml's; rathena only checks it when
-/// `check_client_version` is on). A reply too short to read fails the login instead of panicking, which would leave the
-/// login window waiting forever.
+/// Friheim: username/password sign-in is disabled, not removed. The base
+/// implementation stays for upstream parity; flipping this flag is the only
+/// way back, and the server is ticket-only regardless.
+pub const PASSWORD_LOGIN_ENABLED: bool = false;
+
+/// Logs in with username/password (base client behaviour, disabled in Friheim).
 pub fn login(address: &str, version: u32, username: &str, password: &str) -> Result<LoginAccepted, LoginError> {
-    std::panic::catch_unwind(|| request_login(address, version, username, password))
+    if !PASSWORD_LOGIN_ENABLED {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "password login is disabled; sign in through the Friheim launcher").into());
+    }
+    std::panic::catch_unwind(|| request_login_packet(address, &encode_login(version, username, password)))
         .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::InvalidData, "unreadable login reply").into()))
 }
 
-fn request_login(address: &str, version: u32, username: &str, password: &str) -> Result<LoginAccepted, LoginError> {
+fn encode_login(version: u32, username: &str, password: &str) -> Vec<u8> {
+    let mut packet = Vec::with_capacity(55);
+    packet.extend_from_slice(&CA_LOGIN.to_le_bytes());
+    packet.extend_from_slice(&version.to_le_bytes());
+    for field in [username, password] {
+        let mut bytes = [0u8; NAME_LENGTH];
+        let length = field.len().min(NAME_LENGTH - 1);
+        bytes[..length].copy_from_slice(&field.as_bytes()[..length]);
+        packet.extend_from_slice(&bytes);
+    }
+    packet.push(0); // client type
+    packet
+}
+
+/// Friheim launcher auth: the client presents a two-minute,
+/// single-use ticket issued by the API after Argon2id/SSO sign-in in
+/// the launcher. It never receives or sends the account password,
+/// and never sends an MD5 password packet.
+pub fn login_with_ticket(address: &str, version: u32, username: &str, ticket: &str) -> Result<LoginAccepted, LoginError> {
+    std::panic::catch_unwind(|| request_login_packet(address, &encode_ticket_login(version, username, ticket)))
+        .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::InvalidData, "unreadable login reply").into()))
+}
+
+fn request_login_packet(address: &str, packet: &[u8]) -> Result<LoginAccepted, LoginError> {
     let mut stream = TcpStream::connect(address)?;
     // The client gives up after 15 s itself (`Wait::Login`).
     stream.set_read_timeout(Some(Duration::from_secs(20)))?;
-    stream.write_all(&encode_login(version, username, password))?;
+    stream.write_all(packet)?;
 
     let mut header = [0u8; 2];
     stream.read_exact(&mut header)?;
@@ -136,17 +166,22 @@ fn request_login(address: &str, version: u32, username: &str, password: &str) ->
     decode_reply(&packet)
 }
 
-fn encode_login(version: u32, username: &str, password: &str) -> Vec<u8> {
-    let mut packet = Vec::with_capacity(55);
-    packet.extend_from_slice(&CA_LOGIN.to_le_bytes());
+fn encode_ticket_login(version: u32, username: &str, ticket: &str) -> Vec<u8> {
+    // PACKET_CA_SSO_LOGIN_REQ: type, length, version, clienttype,
+    // username[24], password[27] (empty), mac[17], ip[15], token[].
+    let mut packet = Vec::with_capacity(92 + ticket.len());
+    packet.extend_from_slice(&CA_SSO_LOGIN_REQ.to_le_bytes());
+    packet.extend_from_slice(&((92 + ticket.len()) as u16).to_le_bytes());
     packet.extend_from_slice(&version.to_le_bytes());
-    for field in [username, password] {
-        let mut bytes = [0u8; NAME_LENGTH];
-        let length = field.len().min(NAME_LENGTH - 1);
-        bytes[..length].copy_from_slice(&field.as_bytes()[..length]);
-        packet.extend_from_slice(&bytes);
-    }
     packet.push(0); // client type
+    let mut name = [0u8; NAME_LENGTH];
+    let length = username.len().min(NAME_LENGTH - 1);
+    name[..length].copy_from_slice(&username.as_bytes()[..length]);
+    packet.extend_from_slice(&name);
+    packet.extend_from_slice(&[0u8; 27]); // password: deliberately empty
+    packet.extend_from_slice(&[0u8; 17]); // mac: unused
+    packet.extend_from_slice(&[0u8; 15]); // ip: server uses socket peer
+    packet.extend_from_slice(ticket.as_bytes());
     packet
 }
 
@@ -3529,3 +3564,26 @@ fn decode_buying_items(bytes: &[u8]) -> Vec<BuyingItem> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod ticket_tests {
+    use super::*;
+
+    #[test]
+    fn password_login_is_disabled_not_removed() {
+        assert!(!PASSWORD_LOGIN_ENABLED);
+        assert!(login("127.0.0.1:1", 20250402, "allan", "secret").is_err());
+        let packet = encode_login(20250402, "allan", "secret");
+        assert_eq!(u16::from_le_bytes(packet[0..2].try_into().unwrap()), CA_LOGIN);
+        assert_eq!(packet.len(), 55);
+    }
+
+    #[test]
+    fn ticket_login_has_no_password() {
+        let packet = encode_ticket_login(20250402, "allan", "abcDEF123_-ticket");
+        assert_eq!(u16::from_le_bytes(packet[0..2].try_into().unwrap()), 0x0825);
+        assert_eq!(usize::from(u16::from_le_bytes(packet[2..4].try_into().unwrap())), packet.len());
+        assert!(packet[33..60].iter().all(|byte| *byte == 0));
+        assert_eq!(&packet[92..], b"abcDEF123_-ticket");
+    }
+}
