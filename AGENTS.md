@@ -140,6 +140,17 @@ packets. (Upstream's external JSON add-on is not a UI plugin system.)
   replaces alt vending; teleporter is limited and discovery-unlocked;
   no pay-to-win surfaces in UI.
 
+### Login background and logo — do not regress
+
+The dawn/aurora login backgrounds (Friheim logo baked in) are embedded in
+the client binary ( / ,
+ in ) and show under every skin, the
+basic look included. They regressed on 2026-12-26 when they lived only in
+the  folder: skin not picked or folder missing meant the
+data background and no logo. Never move them back to skin-only delivery;
+another skin shipping its own  variant may still win.
+Keep the  test.
+
 ### Translucent panels and window footers — do not regress
 
 Friheim panels are deliberately translucent: title bars stay opaque, panel
