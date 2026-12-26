@@ -1,19 +1,28 @@
 //! An NPC's number or text input (ZC_OPEN_EDITDLG, ZC_OPEN_EDITDLGSTR): a box of its own in the sys box frame with an
-//! edit field and OK, opening at a place that depends only on the screen size, dragged by any part but those two.
+//! edit field and OK, as wide as the say window it answers (280 px on its own), dragged by any part but those two.
 
 use crate::render::{Gpu, Texture};
 use crate::window::{Chrome, Frame};
 use crate::{Layer, contains, offset, pickup};
 
-const NUMBER_SIZE: [f32; 2] = [176.0, 46.0];
-const TEXT_SIZE: [f32; 2] = [346.0, 46.0];
+/// The say window's default width: an input on its own is this wide, and one
+/// under a say window takes that window's width, grown or not, so the two
+/// boxes share both edges instead of the input sticking out past the dialog.
+const DEFAULT_WIDTH: f32 = 280.0;
+/// Tall enough for the field and OK to sit inside the opaque backing (the
+/// frame's 14 px edges leave 26/34 px of interior), centred on each other:
+/// the old 46 px box left both crossing the backing's bottom edge, over the
+/// translucent sys box middle, with OK 6 px above the field's centre.
+const TEXT_HEIGHT: f32 = 54.0;
+const NUMBER_HEIGHT: f32 = 62.0;
 /// The number box's label, "Input number ".
 const LABEL: &str = "Input number ";
-const LABEL_AT: [f32; 2] = [15.0, 6.0];
-const FIELD_AT: [f32; 2] = [15.0, 22.0];
+const LABEL_AT: [f32; 2] = [15.0, 14.0];
+const FIELD_X: f32 = 15.0;
 const FIELD_HEIGHT: f32 = 16.0;
-const NUMBER_FIELD: f32 = 99.0;
-const TEXT_FIELD: f32 = 269.0;
+/// Between the field and OK, and OK's margin from the right edge.
+const FIELD_GAP: f32 = 7.0;
+const OK_RIGHT: f32 = 13.0;
 const FIELD_FILL: [u8; 4] = [0xE8, 0xE8, 0xE8, 0xFF];
 /// The opaque backing inside the frame's 14 px edges, behind the label, field
 /// and OK: the sys box's middle is the chrome's translucent panel body, so
@@ -27,11 +36,31 @@ const FRAME_EDGE: f32 = 14.0;
 fn backing_box(size: [f32; 2]) -> [f32; 4] {
     [FRAME_EDGE, FRAME_EDGE, size[0] - 2.0 * FRAME_EDGE, size[1] - 2.0 * FRAME_EDGE]
 }
-/// Where the typed text starts in the field.
-const TYPED_AT: [f32; 2] = [2.0, 1.0];
-const NUMBER_OK: [f32; 2] = [121.0, 14.0];
+/// Where the typed text starts in the field: a pixel up, because the bundled
+/// face's line box is taller than the field and its glyphs sit low in it —
+/// at +1 the typed name hung below the field's grey fill.
+const TYPED_AT: [f32; 2] = [2.0, -1.0];
 const OK_SIZE: [f32; 2] = [42.0, 20.0];
-const TEXT_OK: [f32; 2] = [291.0, 14.0];
+
+/// The box's size for a `text` or number field `width` wide.
+fn size_for(text: bool, width: f32) -> [f32; 2] {
+    [width, if text { TEXT_HEIGHT } else { NUMBER_HEIGHT }]
+}
+
+/// The field's corner inside the box: under the number label, centred with OK.
+fn field_at(text: bool) -> [f32; 2] {
+    [FIELD_X, if text { 20.0 } else { 28.0 }]
+}
+
+/// The field's width in a box `width` wide: up to OK, less the gap.
+fn field_width(width: f32) -> f32 {
+    width - FIELD_X - FIELD_GAP - OK_SIZE[0] - OK_RIGHT
+}
+
+/// OK's corner inside a box `width` wide, centred on the field.
+fn ok_at(text: bool, width: f32) -> [f32; 2] {
+    [width - OK_RIGHT - OK_SIZE[0], field_at(text)[1] + (FIELD_HEIGHT - OK_SIZE[1]) / 2.0]
+}
 // ponytail: 12 and 70 characters until the game's limits are checked.
 const NUMBER_LENGTH: usize = 12;
 const TEXT_LENGTH: usize = 70;
@@ -90,25 +119,28 @@ pub struct Input {
     pub text: bool,
     pub typed: String,
     pub frame: Frame,
+    width: f32,
 }
 
 impl Input {
     /// A number field starts with "0", a text field empty; it opens at `corner`.
     pub fn new(text: bool) -> Self {
-        Self::at(text, corner(crate::screen()))
+        Self::at(text, DEFAULT_WIDTH, corner(crate::screen()))
     }
 
     /// The same box opening under the say window at `say` (`say_size` big),
-    /// anchored to it instead of to a fixed corner of the screen.
+    /// anchored to it and as wide as it is, instead of a fixed screen corner
+    /// at a width of its own.
     pub fn under(text: bool, say: [f32; 2], say_size: [f32; 2]) -> Self {
-        let size = if text { TEXT_SIZE } else { NUMBER_SIZE };
-        Self::at(text, place_under(say, say_size, size, crate::screen()))
+        let screen = crate::screen();
+        let width = say_size[0].clamp(DEFAULT_WIDTH, screen[0].max(DEFAULT_WIDTH));
+        Self::at(text, width, place_under(say, say_size, size_for(text, width), screen))
     }
 
-    fn at(text: bool, place: [f32; 2]) -> Self {
-        let mut frame = Frame::new(place, if text { TEXT_SIZE[0] } else { NUMBER_SIZE[0] });
+    fn at(text: bool, width: f32, place: [f32; 2]) -> Self {
+        let mut frame = Frame::new(place, width);
         frame.open = true;
-        Self { text, typed: if text { String::new() } else { "0".into() }, frame }
+        Self { text, typed: if text { String::new() } else { "0".into() }, frame, width }
     }
 
     pub fn height(&self) -> f32 {
@@ -118,17 +150,17 @@ impl Input {
     /// Whether a press at `cursor` drags the box: on it, but not on the field or OK.
     pub fn grips(&self, cursor: [f32; 2]) -> bool {
         let Some(local) = self.frame.local(cursor, self.height()) else { return false };
-        let field = [if self.text { TEXT_FIELD } else { NUMBER_FIELD }, FIELD_HEIGHT];
-        !contains(FIELD_AT, field, local) && !contains(self.ok_at(), OK_SIZE, local)
+        let field = [field_width(self.width), FIELD_HEIGHT];
+        !contains(field_at(self.text), field, local) && !contains(self.ok_at(), OK_SIZE, local)
     }
 
     fn size(&self) -> [f32; 2] {
-        if self.text { TEXT_SIZE } else { NUMBER_SIZE }
+        size_for(self.text, self.width)
     }
 
     /// OK's corner inside the box.
     fn ok_at(&self) -> [f32; 2] {
-        if self.text { TEXT_OK } else { NUMBER_OK }
+        ok_at(self.text, self.width)
     }
 
     /// OK's corner on screen.
@@ -168,8 +200,8 @@ impl Input {
         if !self.text {
             layer.texts.push((LABEL.to_owned(), offset(corner, LABEL_AT), [0, 0, 0]));
         }
-        let field = offset(corner, FIELD_AT);
-        layer.sprites.push((&assets.field, field, [if self.text { TEXT_FIELD } else { NUMBER_FIELD }, FIELD_HEIGHT]));
+        let field = offset(corner, field_at(self.text));
+        layer.sprites.push((&assets.field, field, [field_width(width), FIELD_HEIGHT]));
         layer.texts.push((format!("{}_", self.typed), offset(field, TYPED_AT), [0, 0, 0]));
     }
 }
@@ -203,32 +235,42 @@ mod tests {
         assert_eq!(corner([1024.0, 768.0]), [392.0, 320.0]);
         assert_eq!(corner([800.0, 600.0]), [280.0, 250.0]);
         let screen = crate::screen();
-        assert_eq!(Input::new(false).ok_on(), offset(corner(screen), [121.0, 14.0]));
-        assert_eq!(Input::new(true).ok_on(), offset(corner(screen), [291.0, 14.0]));
+        assert_eq!(Input::new(false).ok_on(), offset(corner(screen), [225.0, 26.0]));
+        assert_eq!(Input::new(true).ok_on(), offset(corner(screen), [225.0, 18.0]));
     }
 
     #[test]
     fn opens_under_the_say_window_wherever_it_is() {
         // Centred dialog on a wide canvas: the text box hangs under it, aligned.
-        assert_eq!(place_under([820.0, 100.0], [280.0, 180.0], TEXT_SIZE, [1920.0, 1080.0]), [820.0, 288.0]);
-        assert_eq!(place_under([372.0, 100.0], [280.0, 180.0], TEXT_SIZE, [1024.0, 768.0]), [372.0, 288.0]);
-        // Dialog dragged to the right edge: the wider box shifts left to stay whole.
-        assert_eq!(place_under([900.0, 100.0], [280.0, 180.0], TEXT_SIZE, [1024.0, 768.0]), [678.0, 288.0]);
+        assert_eq!(place_under([820.0, 100.0], [280.0, 180.0], size_for(true, 280.0), [1920.0, 1080.0]), [820.0, 288.0]);
+        assert_eq!(place_under([372.0, 100.0], [280.0, 180.0], size_for(true, 280.0), [1024.0, 768.0]), [372.0, 288.0]);
+        // Dialog dragged to the right edge: the box shifts left to stay whole.
+        assert_eq!(place_under([900.0, 100.0], [280.0, 180.0], size_for(true, 280.0), [1024.0, 768.0]), [744.0, 288.0]);
         // No room below: above the dialog instead of off the bottom.
-        assert_eq!(place_under([372.0, 560.0], [280.0, 180.0], TEXT_SIZE, [1024.0, 768.0]), [372.0, 506.0]);
-        // A grown say window (ZC_DIALOG_WINDOW_SIZE) pushes the box down with it.
-        assert_eq!(place_under([372.0, 100.0], [400.0, 300.0], NUMBER_SIZE, [1024.0, 768.0]), [372.0, 408.0]);
+        assert_eq!(place_under([372.0, 560.0], [280.0, 180.0], size_for(true, 280.0), [1024.0, 768.0]), [372.0, 498.0]);
+        // A grown say window (ZC_DIALOG_WINDOW_SIZE) pushes the box down with it,
+        // and the box takes its width (the Eden group-name box did not).
+        assert_eq!(place_under([372.0, 100.0], [400.0, 300.0], size_for(false, 400.0), [1024.0, 768.0]), [372.0, 408.0]);
+        assert_eq!(Input::under(true, [372.0, 100.0], [346.0, 180.0]).size(), [346.0, TEXT_HEIGHT]);
+        assert_eq!(Input::under(false, [372.0, 100.0], [280.0, 180.0]).size(), [280.0, NUMBER_HEIGHT]);
     }
 
     #[test]
     fn field_typed_text_and_ok_stay_inside_the_box() {
-        for (size, field_width, ok) in [(TEXT_SIZE, TEXT_FIELD, TEXT_OK), (NUMBER_SIZE, NUMBER_FIELD, NUMBER_OK)] {
-            assert!(FIELD_AT[0] + field_width <= size[0]);
-            assert!(FIELD_AT[1] + FIELD_HEIGHT <= size[1]);
-            assert!(FIELD_AT[0] + TYPED_AT[0] < FIELD_AT[0] + field_width);
-            assert!(FIELD_AT[1] + TYPED_AT[1] < FIELD_AT[1] + FIELD_HEIGHT);
-            assert!(ok[0] + OK_SIZE[0] <= size[0]);
-            assert!(ok[1] + OK_SIZE[1] <= size[1]);
+        // At the dialog's width, a grown dialog's, and wider: the field ends
+        // before OK, OK ends inside the right edge, and the two are centred
+        // on each other (OK sat 6 px above the field in the old box).
+        for text in [true, false] {
+            for width in [280.0, 346.0, 400.0] {
+                let size = size_for(text, width);
+                let field = field_at(text);
+                let ok = ok_at(text, width);
+                assert_eq!(field[0] + field_width(width) + FIELD_GAP, ok[0]);
+                assert_eq!(ok[0] + OK_SIZE[0] + OK_RIGHT, width);
+                assert_eq!(field[1] + FIELD_HEIGHT / 2.0, ok[1] + OK_SIZE[1] / 2.0);
+                assert!(field[1] + TYPED_AT[1] < field[1] + FIELD_HEIGHT);
+                assert!(ok[1] + OK_SIZE[1] <= size[1]);
+            }
         }
     }
 
@@ -237,11 +279,20 @@ mod tests {
         // Both boxes: the backing runs inside the 14 px frame edges to the
         // bottom frame piece, under the label, field and OK, so the
         // translucent sys box middle never shows as a strip (AGENTS.md).
-        assert_eq!(backing_box(NUMBER_SIZE), [14.0, 14.0, 148.0, 18.0]);
-        assert_eq!(backing_box(TEXT_SIZE), [14.0, 14.0, 318.0, 18.0]);
-        for size in [NUMBER_SIZE, TEXT_SIZE] {
-            let [x, y, width, height] = backing_box(size);
-            assert_eq!((x + width, y + height), (size[0] - FRAME_EDGE, size[1] - FRAME_EDGE));
+        assert_eq!(backing_box(size_for(false, 280.0)), [14.0, 14.0, 252.0, 34.0]);
+        assert_eq!(backing_box(size_for(true, 346.0)), [14.0, 14.0, 318.0, 26.0]);
+        for text in [true, false] {
+            for width in [280.0, 346.0, 400.0] {
+                let size = size_for(text, width);
+                let [x, y, backing_width, backing_height] = backing_box(size);
+                assert_eq!((x + backing_width, y + backing_height), (size[0] - FRAME_EDGE, size[1] - FRAME_EDGE));
+                // The field and OK lie wholly on the backing, footer included:
+                // neither crosses its bottom edge onto the translucent middle.
+                let field = field_at(text);
+                let ok = ok_at(text, width);
+                assert!(field[1] >= y && field[1] + FIELD_HEIGHT <= y + backing_height);
+                assert!(ok[1] >= y && ok[1] + OK_SIZE[1] <= y + backing_height);
+            }
         }
     }
 
@@ -250,14 +301,14 @@ mod tests {
         let mut input = Input::new(false);
         let at = |local: [f32; 2]| offset(input.frame.position, local);
         assert!(input.grips(at([5.0, 5.0])));
-        assert!(!input.grips(at([20.0, 25.0])), "the field");
-        assert!(!input.grips(at([130.0, 20.0])), "OK");
+        assert!(!input.grips(at([20.0, 35.0])), "the field");
+        assert!(!input.grips(at([235.0, 35.0])), "OK");
         assert!(!input.grips(at([500.0, 500.0])));
         let from = at([5.0, 5.0]);
         input.frame.start_drag(from);
         input.frame.drag_to(offset(from, [30.0, -40.0]), input.height());
         assert!(input.frame.drop_drag());
         assert_eq!(input.frame.position, offset(corner(crate::screen()), [30.0, -40.0]));
-        assert_eq!(input.ok_on(), offset(input.frame.position, [121.0, 14.0]));
+        assert_eq!(input.ok_on(), offset(input.frame.position, [225.0, 26.0]));
     }
 }
