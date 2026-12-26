@@ -3339,6 +3339,18 @@ fn clock(share: f32, color: [u8; 4]) -> RgbaImage {
     })
 }
 
+/// Friheim's own login background (dawn or aurora, logo baked in), embedded
+/// so it shows under every skin, the basic look included.
+fn embedded_login_background_bytes(background: &str) -> &'static [u8] {
+    if background == "bgi_temp_b.bmp" { include_bytes!("../assets/friheim_login_bg_b.bmp") } else { include_bytes!("../assets/friheim_login_bg_a.bmp") }
+}
+
+fn embedded_login_background(gpu: &Gpu, background: &str) -> Texture {
+    let bytes = embedded_login_background_bytes(background);
+    let image = render::decode_image(background, bytes).map(|image| render::key_out(image.to_rgba8())).unwrap_or_else(|_| image::RgbaImage::new(640, 480));
+    gpu.texture(&image, true)
+}
+
 impl Assets {
     fn load(gpu: &Gpu, grf: &Grf, font: &Font, messages: &[String], background: &str) -> Self {
         let login = format!("{UI}login_interface\\");
@@ -3350,9 +3362,16 @@ impl Assets {
             panic!("this game data has no login window (bg_login.tga or win_login.bmp): the client reads kRO's or iRO's data.grf");
         }
         Self {
-            // Friheim: dawn/aurora login backgrounds alternate per launch (Extras can fix one);
-            // skins without the variant files fall back to bgi_temp.bmp in the GRF lookup.
-            background: gpu.load_texture(grf, &format!("{UI}{}", if grf.contains(&format!("{UI}{background}")) { background } else { "bgi_temp.bmp" }), true),
+            // Friheim: dawn/aurora login backgrounds (logo baked in) alternate per launch (Extras can
+            // fix one). They are embedded in the client, not read from the skin folder: the background
+            // and logo are the base look, so they must not regress to the data's bgi_temp.bmp when the
+            // Friheim skin is not picked or its folder is missing. Another skin that ships its own
+            // variant file still wins.
+            background: if !grf.skin().is_empty() && grf.skin() != options::DEFAULT_SKIN && grf.contains(&format!("{UI}{background}")) {
+                gpu.load_texture(grf, &format!("{UI}{background}"), true)
+            } else {
+                embedded_login_background(gpu, background)
+            },
             login: image(format!("{login}{}", if picture { "bg_login.tga" } else { "win_login.bmp" })),
             login_layout: if picture { &PICTURE_LOGIN } else { &CLASSIC_LOGIN },
             save: if picture { ["checkbox_off", "checkbox_on"] } else { ["chk_saveoff", "chk_saveon"] }.map(|name| image(format!("{login}{name}.bmp"))),
@@ -6513,6 +6532,17 @@ fn ground_drop_refused(since_wear: Option<Duration>, busy: bool, equipment: bool
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn embedded_login_backgrounds_decode_at_login_size() {
+        // The dawn/aurora backgrounds (logo baked in) ship in the binary, so
+        // they cannot regress with the skin folder.
+        for name in ["bgi_temp_a.bmp", "bgi_temp_b.bmp"] {
+            let image = render::decode_image(name, embedded_login_background_bytes(name)).unwrap();
+            assert_eq!((image.width(), image.height()), (640, 480), "{name}");
+        }
+        assert_ne!(embedded_login_background_bytes("bgi_temp_a.bmp"), embedded_login_background_bytes("bgi_temp_b.bmp"));
+    }
     use super::*;
 
     #[test]
