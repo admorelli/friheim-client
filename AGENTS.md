@@ -143,13 +143,13 @@ packets. (Upstream's external JSON add-on is not a UI plugin system.)
 ### Login background and logo — do not regress
 
 The dawn/aurora login backgrounds (Friheim logo baked in) are embedded in
-the client binary ( / ,
- in ) and show under every skin, the
+the client binary (`assets/friheim_login_bg_a.bmp` / `_b.bmp`,
+`embedded_login_background` in `src/main.rs`) and show under every skin, the
 basic look included. They regressed on 2026-12-26 when they lived only in
-the  folder: skin not picked or folder missing meant the
+the `Skin/Friheim` folder: skin not picked or folder missing meant the
 data background and no logo. Never move them back to skin-only delivery;
-another skin shipping its own  variant may still win.
-Keep the  test.
+another skin shipping its own `bgi_temp_a/b.bmp` variant may still win.
+Keep the `embedded_login_backgrounds_decode_at_login_size` test.
 
 ### Translucent panels and window footers — do not regress
 
