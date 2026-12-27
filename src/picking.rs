@@ -78,6 +78,36 @@ fn quarter([x, y]: [f32; 2], middle: [f32; 2]) -> usize {
 /// order. In a quarter: the highest kind (see `Kind::rank`), then the nearest to the camera, then the first listed.
 // ponytail: the other quarters go top-left, top-right, bottom-left, bottom-right, the best of the first with a hit.
 pub fn pick<T: Copy>(targets: impl IntoIterator<Item = Target<T>>, cursor: [f32; 2], players_first: bool, middle: [f32; 2]) -> Option<T> {
+    pick_snapped(targets, cursor, players_first, middle, 0.0)
+}
+
+/// As `pick`, plus Friheim's aggressive target snap: with nothing strictly under the pointer, the target whose
+/// clickable area is nearest the pointer wins while that gap is at most `radius` logical pixels. An exact hit always
+/// keeps the original ranking; outside the areas, distance comes first, then kind rank and camera depth.
+pub fn pick_snapped<T: Copy>(targets: impl IntoIterator<Item = Target<T>>, cursor: [f32; 2], players_first: bool, middle: [f32; 2], radius: f32) -> Option<T> {
+    let targets: Vec<Target<T>> = targets.into_iter().collect();
+    if let Some(owner) = pick_exact(targets.iter().copied(), cursor, players_first, middle) {
+        return Some(owner);
+    }
+    if radius <= 0.0 {
+        return None;
+    }
+    targets
+        .into_iter()
+        .filter_map(|target| {
+            let [left, top, right, bottom] = target.area;
+            let dx = (left - cursor[0]).max(cursor[0] - right).max(0.0);
+            let dy = (top - cursor[1]).max(cursor[1] - bottom).max(0.0);
+            let distance = dx.hypot(dy);
+            (distance <= radius).then_some((distance, target))
+        })
+        .min_by(|(distance_a, a), (distance_b, b)| {
+            distance_a.total_cmp(distance_b).then(b.kind.rank(players_first).cmp(&a.kind.rank(players_first))).then(a.depth.total_cmp(&b.depth))
+        })
+        .map(|(_, target)| target.owner)
+}
+
+fn pick_exact<T: Copy>(targets: impl IntoIterator<Item = Target<T>>, cursor: [f32; 2], players_first: bool, middle: [f32; 2]) -> Option<T> {
     let [x, y] = cursor;
     let hits: Vec<Target<T>> =
         targets.into_iter().filter(|Target { area: [left, top, right, bottom], .. }| *left < x && x < *right && *top < y && y < *bottom).collect();
@@ -192,6 +222,18 @@ mod tests {
         assert_eq!(pick_at(&[monster, player], [500.0, 140.0]), Some(1));
         // With nothing in the pointer's quarter, another quarter's area still counts.
         assert_eq!(pick_at(&[monster], [540.0, 140.0]), Some(1));
+    }
+
+    #[test]
+    fn aggressive_snap_takes_the_nearest_area_within_the_radius() {
+        let monster = target(1, Kind::Monster, [100.0, 100.0, 150.0, 145.0], 9.0);
+        let item = target(2, Kind::Item, [220.0, 100.0, 246.0, 128.0], 1.0);
+        // 33 px right of the monster's grown area and 16 px left of the item's: the nearer item snaps.
+        assert_eq!(pick_snapped([monster, item], [190.0, 120.0], false, MIDDLE, 96.0), Some(2));
+        assert_eq!(pick_snapped([monster, item], [190.0, 120.0], false, MIDDLE, 15.0), None);
+        assert_eq!(pick_snapped([monster, item], [190.0, 120.0], false, MIDDLE, 0.0), None);
+        // An exact hit keeps the old ranking even when another area is nearer outside it.
+        assert_eq!(pick_snapped([monster, item], [120.0, 120.0], false, MIDDLE, 192.0), Some(1));
     }
 
     #[test]

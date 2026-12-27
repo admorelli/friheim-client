@@ -1951,7 +1951,7 @@ impl App {
             // Taming: a press on a unit opens the slot machine for it (rathena checks the rest); a player or our own pet,
             // nothing, and it keeps aiming.
             Scene::Game(game) if game.capturing => {
-                if let Some(Owner::Unit(id)) = hovered_unit(&game.hit_boxes, cursor, false)
+                if let Some(Owner::Unit(id)) = hovered_unit_snapped(&game.hit_boxes, cursor, false, f32::from(self.graphics.target_snap_px))
                     && let Some(actor) = game.units.get(&id)
                     && taming::tameable(actor.kind == PLAYER, id, game.pet_id)
                 {
@@ -1971,7 +1971,7 @@ impl App {
                 }
                 // Whatever is under the cursor (see `picking::pick`): talk to NPCs, attack monsters, pick items up. The
                 // ground walked when the button went down (`press`).
-                match game.world_click(cursor, shift) {
+                match game.world_click(cursor, shift, f32::from(self.graphics.target_snap_px)) {
                     // Started on the press.
                     WorldClick::Attack(_) => {}
                     WorldClick::Swing(id) => drop(game.session.act(id, net::ACT_ATTACK)),
@@ -2101,10 +2101,12 @@ impl App {
                 pick.drag_thumb(self.cursor[1]);
             }
             if let Some(window) = &mut game.settings_window
-                && window.drag_to(self.cursor, &mut self.sound)
-                && let Some(audio) = &mut self.audio
+                && window.drag_to(self.cursor, &mut self.sound, &mut self.graphics)
             {
-                audio.set(&self.sound);
+                if let Some(audio) = &mut self.audio {
+                    audio.set(&self.sound);
+                }
+                self.graphics.save();
             }
             if let Some(window) = &mut game.shortcuts_window {
                 window.drag_to(self.cursor);
@@ -2202,7 +2204,7 @@ impl App {
             && state == ElementState::Pressed
             && self.modifiers.alt_key()
             && !game.on_ui(self.cursor, assets.message.size)
-            && game.companion_press(true, self.cursor, self.modifiers.shift_key())
+            && game.companion_press(true, self.cursor, self.modifiers.shift_key(), f32::from(self.graphics.target_snap_px))
         {
             return;
         }
@@ -2417,7 +2419,7 @@ impl App {
             if state == ElementState::Pressed
                 && let Some(assets) = assets
                 && !game.on_ui(self.cursor, assets.message.size)
-                && let Some(Owner::Unit(id)) = hovered_unit(&game.hit_boxes, self.cursor, false)
+                && let Some(Owner::Unit(id)) = hovered_unit_snapped(&game.hit_boxes, self.cursor, false, f32::from(self.graphics.target_snap_px))
                 && game.units.get(&id).is_some_and(|actor| actor.kind == NPC && actor.job != WARP_JOB)
             {
                 game.talk_to(id, &self.messages);
@@ -2509,7 +2511,7 @@ impl App {
             // A right click (not a drag) opens the menu for what's under the pointer, by the usual ranks: another
             // player (not one keeping a stall), our pet or homunculus. A monster or an item over them wins. None while a
             // deal is open.
-            let picked = hovered(&game.hit_boxes, self.cursor, false);
+            let picked = hovered_snapped(&game.hit_boxes, self.cursor, false, f32::from(self.graphics.target_snap_px));
             let is_player = |id: u32| menu_player(id, game.account_id, game.units.get(&id).map(|actor| actor.kind), game.signs.get(&id));
             let mercenary = game.mercenary.as_ref().map(|hired| hired.id);
             let on_unit = match menu_for(picked, is_player, game.pet_id, game.homunculus_id, mercenary, game.trade.is_some()) {
@@ -3165,11 +3167,11 @@ impl App {
         game.press_mark = mark;
         let (shift, ctrl) = (self.modifiers.shift_key(), self.modifiers.control_key());
         // Alt + left press orders the mercenary (when it's out).
-        if !double && self.modifiers.alt_key() && game.companion_press(false, cursor, shift) {
+        if !double && self.modifiers.alt_key() && game.companion_press(false, cursor, shift, f32::from(self.graphics.target_snap_px)) {
             return;
         }
         // One pending action at a time (`press_ends`).
-        let click = game.world_click(cursor, shift);
+        let click = game.world_click(cursor, shift, f32::from(self.graphics.target_snap_px));
         let (ends_attack, drops_pending) = press_ends(&click, double);
         if ends_attack {
             game.attack = None;
@@ -3285,7 +3287,7 @@ impl App {
                 // the aim just ends. Over 90 % weight a unit skill is refused.
                 let weight = |id: u16| game.status.get(&id).copied().unwrap_or(0);
                 let heavy = attack_refused(weight(net::STATUS_WEIGHT), weight(net::STATUS_MAX_WEIGHT), false);
-                match game.aim_target(cursor, game.players_first(shift)) {
+                match game.aim_target(cursor, game.players_first(shift), f32::from(self.graphics.target_snap_px)) {
                     Some(SkillTarget::Unit(id)) if game.units.get(&id).is_some_and(|actor| actor.kind == NPC && actor.job != WARP_JOB) => {
                         game.targeting = None;
                         game.talk_to(id, &self.messages);
@@ -3723,10 +3725,11 @@ impl App {
             && let Some(window) = &mut game.settings_window
             && let Some(hit) = window.hit(cursor)
         {
-            if window.press(hit, cursor, &mut self.sound)
-                && let Some(audio) = &mut self.audio
-            {
-                audio.set(&self.sound);
+            if window.press(hit, cursor, &mut self.sound, &mut self.graphics) {
+                if let Some(audio) = &mut self.audio {
+                    audio.set(&self.sound);
+                }
+                self.graphics.save();
             }
             return;
         }

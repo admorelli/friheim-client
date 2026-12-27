@@ -17,6 +17,9 @@ pub const UI_SIZES: [u16; 6] = [1440, 1200, 1050, 960, 864, 768];
 /// legacy empty skin line (never chosen) migrates to Friheim instead of silently staying classic.
 pub const DEFAULT_SKIN: &str = "Friheim";
 pub const BASIC_SKIN: &str = "<Basic Skin>";
+/// Friheim target snap (Extras slider): logical pixels beyond a target's clickable area that still select it.
+pub const TARGET_SNAP_DEFAULT: u16 = 96;
+pub const TARGET_SNAP_MAX: u16 = 192;
 
 /// The UI size `by` steps after `rows` (a bigger interface is a step up), stopping at the ends.
 pub fn ui_size_stepped(rows: u16, by: isize) -> u16 {
@@ -65,6 +68,8 @@ pub struct GraphicsSettings {
     pub wasd_walk: bool,
     pub wheel_target: bool,
     pub target_ring: bool,
+    /// Aggressive target snap radius in logical pixels; 0 is the original exact picking.
+    pub target_snap_px: u16,
     /// Which of the eight sets of navigation arrows lies on the ground (the Navigation window's picker), the first at
     /// first.
     pub navi_icons: u8,
@@ -123,6 +128,7 @@ impl Default for GraphicsSettings {
             wasd_walk: false,
             wheel_target: false,
             target_ring: false,
+            target_snap_px: TARGET_SNAP_DEFAULT,
             navi_icons: 1,
             ui_size: 768,
             font: DEFAULT_FONT.into(),
@@ -189,6 +195,7 @@ impl GraphicsSettings {
             wheel_target: words.next().is_some_and(|value| value != "0"),
             target_ring: words.next().is_some_and(|value| value != "0"),
             start_maximized: words.next().is_some_and(|value| value != "0"),
+            target_snap_px: words.next().and_then(|value| value.parse().ok()).map_or(TARGET_SNAP_DEFAULT, |value: u16| value.min(TARGET_SNAP_MAX)),
             // Legacy Tahoma migrates to the bundled Noto Sans (system Tahoma substitutes render jagged).
             font: Some(font.trim()).filter(|font| !font.is_empty() && *font != "Tahoma").unwrap_or(DEFAULT_FONT).to_owned(),
             skin: Some(skin.trim_end_matches('\r')).filter(|skin| !skin.is_empty()).unwrap_or(DEFAULT_SKIN).to_owned(),
@@ -224,6 +231,8 @@ impl GraphicsSettings {
             + " "
             + &self.navi_icons.to_string()
             + &[self.fps_ping, self.wasd_walk, self.wheel_target, self.target_ring, self.start_maximized].map(|on| if on { " 1" } else { " 0" }).concat()
+            + " "
+            + &self.target_snap_px.min(TARGET_SNAP_MAX).to_string()
             + "\n"
             + &self.font
             + "\n"
@@ -302,6 +311,7 @@ mod tests {
             wasd_walk: true,
             wheel_target: true,
             target_ring: true,
+            target_snap_px: 160,
             navi_icons: 5,
             ui_size: 960,
             font: "MS Gothic (Japan)".into(),

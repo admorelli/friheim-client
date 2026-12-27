@@ -1447,7 +1447,7 @@ impl App {
         // (nor asked for), as a click there doesn't reach the world either.
         let on_world = !game.on_ui(pointer.0, assets.message.size);
         // Ourselves count here (not for clicks): the game picks the own character too, and names it.
-        let under_pointer = hovered_named(&game.hit_boxes, pointer.0, players_first).filter(|_| on_world);
+        let under_pointer = hovered_named_snapped(&game.hit_boxes, pointer.0, players_first, f32::from(self.graphics.target_snap_px)).filter(|_| on_world);
         // Whatever the pointer is on has its name asked for, every kind but a warp portal.
         match under_pointer {
             Some(Owner::Unit(id)) if game.units.get(&id).is_some_and(|actor| actor.job != WARP_JOB) => game.unit_names.want(id),
@@ -1501,7 +1501,7 @@ impl App {
         }
         game.pointed = pointed_id;
         // The item under the pointer shows its name and amount.
-        if let Some(Owner::Item(id)) = hovered(&game.hit_boxes, pointer.0, players_first).filter(|_| on_world)
+        if let Some(Owner::Item(id)) = hovered_snapped(&game.hit_boxes, pointer.0, players_first, f32::from(self.graphics.target_snap_px)).filter(|_| on_world)
             && let Some(item) = game.ground.get(&id)
         {
             let name = inventory::item_name(items, item.item, item.identified, 0);
@@ -3248,16 +3248,23 @@ impl App {
         } else if pointer.1 && game.attack.is_some_and(|attack| attack.held) {
             cursor::Kind::Attack
         } else if (game.targeting.is_some() || game.capturing) && !on_window {
-            if game.aim_valid(pointer.0, self.modifiers.shift_key()) { cursor::Kind::TargetValid } else { cursor::Kind::Target }
+            if game.aim_valid(pointer.0, self.modifiers.shift_key(), f32::from(self.graphics.target_snap_px)) {
+                cursor::Kind::TargetValid
+            } else {
+                cursor::Kind::Target
+            }
         // A link's hand; an item's picture keeps the arrow.
         } else if game.link_at(pointer.0).is_some_and(|target| !matches!(target, links::Target::Picture(_))) {
             cursor::Kind::Clickable
         } else if on_window {
             if game.on_control(pointer.0) { cursor::Kind::Clickable } else { cursor::Kind::Default }
-        } else if game.companion_mark.is_some_and(|(_, target)| hovered(&game.hit_boxes, pointer.0, false) == Some(Owner::Unit(target))) {
+        } else if game
+            .companion_mark
+            .is_some_and(|(_, target)| hovered_snapped(&game.hit_boxes, pointer.0, false, f32::from(self.graphics.target_snap_px)) == Some(Owner::Unit(target)))
+        {
             cursor::Kind::TargetValid
         } else {
-            match hovered(&game.hit_boxes, pointer.0, players_first) {
+            match hovered_snapped(&game.hit_boxes, pointer.0, players_first, f32::from(self.graphics.target_snap_px)) {
                 Some(Owner::Unit(id)) => match game.units.get(&id).map(|actor| actor.kind) {
                     Some(MONSTER) => monster_cursor(shift, game.no_shift),
                     Some(NPC) => npc_cursor(game.units[&id].job),
@@ -3303,8 +3310,11 @@ impl App {
         let aiming_unit = game.targeting.is_some_and(|(id, _)| {
             game.skills.iter().chain(&game.item_skill).find(|skill| skill.id == id).is_none_or(|skill| skill.kind & net::Skill::GROUND == 0)
         });
-        let picked =
-            if game.targeting.is_some() { hovered_unit(&game.hit_boxes, pointer.0, players_first) } else { hovered(&game.hit_boxes, pointer.0, players_first) };
+        let picked = if game.targeting.is_some() {
+            hovered_unit_snapped(&game.hit_boxes, pointer.0, players_first, f32::from(self.graphics.target_snap_px))
+        } else {
+            hovered_snapped(&game.hit_boxes, pointer.0, players_first, f32::from(self.graphics.target_snap_px))
+        };
         let under = picked.filter(|_| !on_window).and_then(|owner| {
             let area = game.hit_boxes.iter().find(|target| target.owner == owner)?.area;
             let kind = match owner {
@@ -3321,7 +3331,7 @@ impl App {
             Some((kind, area))
         });
         let pitcher = game.targeting.is_some_and(|(id, _)| id == POTION_PITCHER);
-        game.cursor_at = snap_point(under, aiming_unit, pitcher, game.snaps).unwrap_or(pointer.0);
+        game.cursor_at = snap_point(under, aiming_unit, pitcher, game.snaps, self.graphics.target_snap_px > 0).unwrap_or(pointer.0);
         cursor_look.press(pointer.1);
         sprites.extend(cursor_look.draw(gpu, font, game.cursor_at, game.targeting.map(|(_, level)| level)));
 

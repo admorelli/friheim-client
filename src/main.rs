@@ -1083,20 +1083,21 @@ enum SnapTo {
 /// while a skill waits for a unit, with /snap otherwise; an item with /itemsnap; our homunculus while aiming Potion
 /// Pitcher). None: it stays at the pointer.
 // ponytail: Potion Pitcher's snap to our homunculus goes by /skillsnap too.
-fn snap_point(under: Option<(SnapTo, picking::Rect)>, aiming_unit: bool, pitcher: bool, snaps: Snaps) -> Option<[f32; 2]> {
+fn snap_point(under: Option<(SnapTo, picking::Rect)>, aiming_unit: bool, pitcher: bool, snaps: Snaps, auto_snap: bool) -> Option<[f32; 2]> {
     let (kind, [left, top, right, bottom]) = under?;
-    let snaps_here = match kind {
-        SnapTo::Monster => {
-            if aiming_unit {
-                snaps.skill
-            } else {
-                snaps.snap
+    let snaps_here = auto_snap && kind != SnapTo::Other
+        || match kind {
+            SnapTo::Monster => {
+                if aiming_unit {
+                    snaps.skill
+                } else {
+                    snaps.snap
+                }
             }
-        }
-        SnapTo::Item => snaps.item,
-        SnapTo::OurHomunculus => pitcher && snaps.skill,
-        SnapTo::Other => false,
-    };
+            SnapTo::Item => snaps.item,
+            SnapTo::OurHomunculus => pitcher && snaps.skill,
+            SnapTo::Other => false,
+        };
     snaps_here.then_some([(left + right) / 2.0, (top + bottom) / 2.0])
 }
 
@@ -5608,21 +5609,32 @@ fn fading_apart(
 }
 
 /// The unit or item the pointer is on (see `picking::pick`), the player aside (only skills aim at oneself).
+#[cfg(test)]
 fn hovered(hit_boxes: &[picking::Target<Owner>], cursor: [f32; 2], players_first: bool) -> Option<Owner> {
-    picking::pick(hit_boxes.iter().copied().filter(|target| target.owner != Owner::Player), cursor, players_first, screen_middle())
+    hovered_snapped(hit_boxes, cursor, players_first, 0.0)
+}
+
+fn hovered_snapped(hit_boxes: &[picking::Target<Owner>], cursor: [f32; 2], players_first: bool, radius: f32) -> Option<Owner> {
+    picking::pick_snapped(hit_boxes.iter().copied().filter(|target| target.owner != Owner::Player), cursor, players_first, screen_middle(), radius)
 }
 
 /// What the pointer is on for its name: as `hovered`, and with nothing else there, ourselves (the game names the own
 /// character too).
 // ponytail: whoever stands over us is named before us; the game's own order between us and them isn't known.
+#[cfg(test)]
 fn hovered_named(hit_boxes: &[picking::Target<Owner>], cursor: [f32; 2], players_first: bool) -> Option<Owner> {
-    hovered(hit_boxes, cursor, players_first)
-        .or_else(|| picking::pick(hit_boxes.iter().copied().filter(|target| target.owner == Owner::Player), cursor, players_first, screen_middle()))
+    hovered_named_snapped(hit_boxes, cursor, players_first, 0.0)
+}
+
+fn hovered_named_snapped(hit_boxes: &[picking::Target<Owner>], cursor: [f32; 2], players_first: bool, radius: f32) -> Option<Owner> {
+    hovered_snapped(hit_boxes, cursor, players_first, radius).or_else(|| {
+        picking::pick_snapped(hit_boxes.iter().copied().filter(|target| target.owner == Owner::Player), cursor, players_first, screen_middle(), radius)
+    })
 }
 
 /// The unit the pointer is on, the player included: what skills and taming aim at.
-fn hovered_unit(hit_boxes: &[picking::Target<Owner>], cursor: [f32; 2], players_first: bool) -> Option<Owner> {
-    picking::pick(hit_boxes.iter().copied().filter(|target| !matches!(target.owner, Owner::Item(_))), cursor, players_first, screen_middle())
+fn hovered_unit_snapped(hit_boxes: &[picking::Target<Owner>], cursor: [f32; 2], players_first: bool, radius: f32) -> Option<Owner> {
+    picking::pick_snapped(hit_boxes.iter().copied().filter(|target| !matches!(target.owner, Owner::Item(_))), cursor, players_first, screen_middle(), radius)
 }
 
 impl ApplicationHandler<NetEvent> for App {
@@ -6828,19 +6840,21 @@ mod tests {
         let all = Snaps { snap: true, item: true, skill: true };
         let box_at = |kind: SnapTo| Some((kind, [10.0, 20.0, 50.0, 100.0]));
         // Aiming a skill at a unit: a monster with /skillsnap; not aiming: only with /snap.
-        assert_eq!(snap_point(box_at(SnapTo::Monster), true, false, first_run), Some([30.0, 60.0]));
-        assert_eq!(snap_point(box_at(SnapTo::Monster), false, false, first_run), None);
-        assert_eq!(snap_point(box_at(SnapTo::Monster), false, false, all), Some([30.0, 60.0]));
-        assert_eq!(snap_point(box_at(SnapTo::Monster), true, false, Snaps { skill: false, ..all }), None);
+        assert_eq!(snap_point(box_at(SnapTo::Monster), true, false, first_run, false), Some([30.0, 60.0]));
+        assert_eq!(snap_point(box_at(SnapTo::Monster), false, false, first_run, false), None);
+        assert_eq!(snap_point(box_at(SnapTo::Monster), false, false, all, false), Some([30.0, 60.0]));
+        assert_eq!(snap_point(box_at(SnapTo::Monster), true, false, Snaps { skill: false, ..all }, false), None);
         // Items with /itemsnap; pets, players and the like never; our homunculus only for Potion Pitcher.
         assert_eq!(
-            (snap_point(box_at(SnapTo::Item), false, false, first_run), snap_point(box_at(SnapTo::Item), false, false, all)),
+            (snap_point(box_at(SnapTo::Item), false, false, first_run, false), snap_point(box_at(SnapTo::Item), false, false, all, false)),
             (None, Some([30.0, 60.0]))
         );
-        assert_eq!(snap_point(box_at(SnapTo::Other), true, false, all), None);
-        assert_eq!(snap_point(box_at(SnapTo::OurHomunculus), true, false, all), None);
-        assert_eq!(snap_point(box_at(SnapTo::OurHomunculus), true, true, first_run), Some([30.0, 60.0]));
-        assert_eq!(snap_point(None, true, false, all), None);
+        assert_eq!(snap_point(box_at(SnapTo::Other), true, false, all, true), None);
+        assert_eq!(snap_point(box_at(SnapTo::OurHomunculus), true, false, all, false), None);
+        assert_eq!(snap_point(box_at(SnapTo::OurHomunculus), true, true, first_run, false), Some([30.0, 60.0]));
+        assert_eq!(snap_point(None, true, false, all, true), None);
+        // Friheim auto snap (slider above 0) centres monsters/items even with the classic toggles off.
+        assert_eq!(snap_point(box_at(SnapTo::Monster), false, false, first_run, true), Some([30.0, 60.0]));
     }
 
     #[test]

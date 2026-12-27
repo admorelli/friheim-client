@@ -611,8 +611,8 @@ impl Game {
 
     /// What a left click on the world does: talk to an NPC, attack, swing once at a player, pick up an item, or
     /// (the ground, anything else) walk.
-    pub(crate) fn world_click(&self, cursor: [f32; 2], shift: bool) -> WorldClick {
-        match hovered(&self.hit_boxes, cursor, shift) {
+    pub(crate) fn world_click(&self, cursor: [f32; 2], shift: bool, snap_radius: f32) -> WorldClick {
+        match hovered_snapped(&self.hit_boxes, cursor, shift, snap_radius) {
             Some(Owner::Unit(id)) => match self.units.get(&id).map(|actor| actor.kind) {
                 // A warp portal: walk onto it.
                 Some(NPC) if self.units[&id].job == WARP_JOB => WorldClick::Warp,
@@ -671,10 +671,10 @@ impl Game {
 
     /// What a press would aim the skill being aimed at: the cell under the pointer for ground skills (units there
     /// don't count), the unit under it (or the player) for the others.
-    pub(crate) fn aim_target(&self, cursor: [f32; 2], players_first: bool) -> Option<SkillTarget> {
+    pub(crate) fn aim_target(&self, cursor: [f32; 2], players_first: bool, snap_radius: f32) -> Option<SkillTarget> {
         let (id, _) = self.targeting?;
         let ground = self.skills.iter().chain(&self.item_skill).find(|skill| skill.id == id).is_some_and(|skill| skill.kind & net::Skill::GROUND != 0);
-        let unit = match hovered_unit(&self.hit_boxes, cursor, players_first) {
+        let unit = match hovered_unit_snapped(&self.hit_boxes, cursor, players_first, snap_radius) {
             Some(Owner::Unit(unit)) => Some(unit),
             Some(Owner::Player) => Some(self.account_id),
             _ => None,
@@ -1945,8 +1945,8 @@ impl Game {
     }
 
     /// Whether the aim cursor shows "valid" here: over a unit a press would take; never for a ground skill.
-    pub(crate) fn aim_valid(&self, cursor: [f32; 2], shift: bool) -> bool {
-        matches!(self.aim_target(cursor, self.players_first(shift)), Some(SkillTarget::Unit(unit)) if self.aim_takes_unit(unit, shift))
+    pub(crate) fn aim_valid(&self, cursor: [f32; 2], shift: bool, snap_radius: f32) -> bool {
+        matches!(self.aim_target(cursor, self.players_first(shift), snap_radius), Some(SkillTarget::Unit(unit)) if self.aim_takes_unit(unit, shift))
     }
 
     /// Whether a press on `unit` takes the skill being aimed (`aim_takes`). A homunculus takes only Potion Pitcher;
@@ -5336,10 +5336,10 @@ impl Game {
     /// An Alt press for a companion (the mercenary, or the homunculus): on a monster it attacks it, at once with
     /// Shift, otherwise the first press marks it and a second on the same one sends the attack; on the ground it goes
     /// there. False when that companion isn't out (Alt does nothing special then).
-    pub(crate) fn companion_press(&mut self, homunculus: bool, cursor: [f32; 2], shift: bool) -> bool {
+    pub(crate) fn companion_press(&mut self, homunculus: bool, cursor: [f32; 2], shift: bool, snap_radius: f32) -> bool {
         let id = if homunculus { self.homunculus_id.filter(|id| self.units.contains_key(id)) } else { self.mercenary.as_ref().map(|hired| hired.id) };
         let Some(id) = id else { return false };
-        let monster = match hovered(&self.hit_boxes, cursor, false) {
+        let monster = match hovered_snapped(&self.hit_boxes, cursor, false, snap_radius) {
             Some(Owner::Unit(target)) if self.units.get(&target).is_some_and(|actor| actor.kind == MONSTER) => Some(target),
             _ => None,
         };

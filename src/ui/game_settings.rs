@@ -126,16 +126,20 @@ const FONT_ROW: usize = SIZE_ROW + 1;
 const FONT_TITLE: &str = "Font";
 const BACKGROUND_ROW: usize = FONT_ROW + 1;
 const BACKGROUND_TITLE: &str = "Login background";
+const SNAP_ROW: usize = BACKGROUND_ROW + 1;
+const SNAP_TITLE: &str = "Target snap";
 /// The Extras page's rows (the switches, the UI size and the font), the 14 its page shows from the one scrolled to, and
 /// its scroll bar at the page's right inside the outline. The bar shows (`ScrollBar` draws nothing while every row
 /// fits) once there are more rows than that; then the descriptions and the value rows' arrows end the bar's width sooner
 /// than the Effect page's, so keep the descriptions short.
-const EXTRA_LINES: usize = BACKGROUND_ROW + 1;
+const EXTRA_LINES: usize = SNAP_ROW + 1;
 const EXTRA_SHOWN: usize = 14;
 const BAR_X: f32 = SIZE[0] - 1.0 - ScrollBar::WIDTH;
 const EXTRA_TEXT_WIDTH: f32 = if EXTRA_LINES > EXTRA_SHOWN { ROW_TEXT_WIDTH - ScrollBar::WIDTH } else { ROW_TEXT_WIDTH };
 const FONT_LESS: f32 = ROW_TEXT;
 const FONT_MORE: f32 = ROW_TEXT + EXTRA_TEXT_WIDTH - ARROW;
+const SNAP_X: f32 = ROW_TEXT;
+const SNAP_WIDTH: f32 = EXTRA_TEXT_WIDTH - 52.0;
 /// The screen mode group, Graphics page y 160: "Screen mode", the Full screen and Window radios at (150, 12) and
 /// (270, 12), their labels 17 px right.
 const SCREEN_TOP: f32 = 160.0;
@@ -206,6 +210,8 @@ pub enum Hit {
     Background(isize),
     /// The UI size row's left (-1, smaller) or right (1, bigger) arrow.
     Size(isize),
+    /// The Extras target-snap slider at a radius in logical pixels.
+    TargetSnap(u16),
     /// The skin's combo box, which opens and shuts its list, and a row of the open list (0 the basic look, then the
     /// skins).
     SkinBox,
@@ -233,6 +239,7 @@ pub struct GameSettings {
     pub tab: usize,
     /// The slider whose thumb is held.
     dragging: Option<usize>,
+    dragging_snap: bool,
     /// The screen mode picked on the Graphics page, until Apply.
     pub fullscreen: bool,
     /// The skins the list offers after the basic look, found when the window opens.
@@ -249,7 +256,17 @@ impl GameSettings {
     pub fn new(screen: [f32; 2], fullscreen: bool) -> Self {
         let mut frame = Frame::new([((screen[0] - SIZE[0]) / 2.0).floor(), ((screen[1] - SIZE[1]) / 2.0).floor()], SIZE[0]);
         frame.open = true;
-        Self { frame, tab: BASIC, dragging: None, fullscreen, skins: skins().to_vec(), list: None, extras_first: 0, thumb: Thumb::default() }
+        Self {
+            frame,
+            tab: BASIC,
+            dragging: None,
+            dragging_snap: false,
+            fullscreen,
+            skins: skins().to_vec(),
+            list: None,
+            extras_first: 0,
+            thumb: Thumb::default(),
+        }
     }
 
     /// The Extras page's scroll bar on screen.
@@ -269,6 +286,11 @@ impl GameSettings {
     fn volume_at(x: f32) -> u8 {
         let along = ((x - SLIDER_X - ARROW - THUMB / 2.0) / (SLIDER - 2.0 * ARROW - THUMB)).clamp(0.0, 1.0);
         (along * f32::from(MAX_VOLUME)).round() as u8
+    }
+
+    fn snap_at(x: f32) -> u16 {
+        let along = ((x - SNAP_X - THUMB / 2.0) / (SNAP_WIDTH - THUMB)).clamp(0.0, 1.0);
+        (along * f32::from(options::TARGET_SNAP_MAX)).round() as u16
     }
 
     pub fn hit(&self, cursor: [f32; 2]) -> Option<Hit> {
@@ -327,6 +349,9 @@ impl GameSettings {
                     Some((line, SIZE_ROW)) => arrow(line).map_or(Hit::Window, Hit::Size),
                     Some((line, FONT_ROW)) => arrow(line).map_or(Hit::Window, Hit::Font),
                     Some((line, BACKGROUND_ROW)) => arrow(line).map_or(Hit::Window, Hit::Background),
+                    Some((line, SNAP_ROW)) if (SNAP_X..SNAP_X + SNAP_WIDTH).contains(&x) && (5.0..5.0 + ARROW).contains(&(y - row_top(EXTRAS, line))) => {
+                        Hit::TargetSnap(Self::snap_at(x))
+                    }
                     Some((_, row)) if x < ROW_TITLE => Hit::Switch(row),
                     _ => Hit::Window,
                 }
@@ -395,7 +420,7 @@ impl GameSettings {
 
     /// A press: the title bar grabs the window, a track the thumb there; on the Extras page's scroll bar, an arrow steps
     /// a row, the track pages and the thumb is held. Returns whether the sound changed.
-    pub fn press(&mut self, hit: Hit, cursor: [f32; 2], sound: &mut Settings) -> bool {
+    pub fn press(&mut self, hit: Hit, cursor: [f32; 2], sound: &mut Settings, graphics: &mut GraphicsSettings) -> bool {
         match hit {
             Hit::Title => self.frame.start_drag(cursor),
             Hit::Bar => {
@@ -407,6 +432,11 @@ impl GameSettings {
             Hit::Track(row, volume) if sound.on[row] => {
                 self.dragging = Some(row);
                 sound.volume[row] = volume;
+                return true;
+            }
+            Hit::TargetSnap(radius) => {
+                self.dragging_snap = true;
+                graphics.target_snap_px = radius;
                 return true;
             }
             _ => {}
@@ -487,15 +517,23 @@ impl GameSettings {
                 graphics.ui_scale = true;
                 Some(Action::Graphics)
             }
+            Hit::TargetSnap(radius) => {
+                graphics.target_snap_px = radius.min(options::TARGET_SNAP_MAX);
+                Some(Action::Graphics)
+            }
             _ => None,
         }
     }
 
     /// The held thumb (or the window) follows the pointer; returns whether the sound changed.
-    pub fn drag_to(&mut self, cursor: [f32; 2], sound: &mut Settings) -> bool {
+    pub fn drag_to(&mut self, cursor: [f32; 2], sound: &mut Settings, graphics: &mut GraphicsSettings) -> bool {
         self.frame.drag_to(cursor, SIZE[1]);
         if let Some(first) = self.thumb.first(cursor[1]) {
             self.extras_first = first;
+        }
+        if self.dragging_snap {
+            let radius = Self::snap_at(cursor[0] - self.frame.position[0]);
+            return std::mem::replace(&mut graphics.target_snap_px, radius) != radius;
         }
         let Some(row) = self.dragging else { return false };
         let volume = Self::volume_at(cursor[0] - self.frame.position[0]);
@@ -505,7 +543,7 @@ impl GameSettings {
     /// Lets go of a slider's thumb or the window; returns whether a slider's thumb was held.
     pub fn drop_drag(&mut self) -> bool {
         self.frame.drop_drag();
-        self.dragging.take().is_some()
+        self.dragging.take().is_some() || std::mem::replace(&mut self.dragging_snap, false)
     }
 
     /// Lets go of the Extras page's scroll thumb; returns whether it was held.
@@ -554,6 +592,10 @@ impl GameSettings {
                         SIZE_ROW => ["ui_size_less", "ui_size_more"],
                         FONT_ROW => ["font_less", "font_more"],
                         BACKGROUND_ROW => ["background_less", "background_more"],
+                        SNAP_ROW => {
+                            boxes.push(("target_snap".into(), place([SNAP_X, top + 5.0], [SNAP_WIDTH, ARROW])));
+                            continue;
+                        }
                         _ => {
                             boxes.push((format!("switch:{row}"), place([SWITCH[0], top + SWITCH[1]], [20.0, 15.0])));
                             continue;
@@ -690,6 +732,18 @@ impl GameSettings {
                         let room = FONT_MORE - FONT_LESS - ARROW;
                         let value = window::fit(font, &value, room - 4.0);
                         layer.texts.push((value.clone(), page([FONT_LESS + ARROW + ((room - font.width(&value)) / 2.0).floor(), top + 6.0]), black));
+                    }
+                    if let Some(&(line, _)) = lines.iter().find(|&&(_, shown)| shown == SNAP_ROW) {
+                        let top = row_top(EXTRAS, line);
+                        layer.texts.push((SNAP_TITLE.to_owned(), page([ROW_TITLE, top + 6.0]), black));
+                        layer.sprites.push((&options.track, page([SNAP_X, top + 5.0]), [SNAP_WIDTH, ARROW]));
+                        let left = SNAP_X
+                            + (SNAP_WIDTH - THUMB) * f32::from(graphics.target_snap_px.min(options::TARGET_SNAP_MAX)) / f32::from(options::TARGET_SNAP_MAX);
+                        let [start, body, end] = &options.thumb;
+                        layer.sprites.push((start, page([left, top + 5.0]), start.size));
+                        layer.sprites.push((body, page([left + start.size[0], top + 5.0]), [THUMB - start.size[0] - end.size[0], body.size[1]]));
+                        layer.sprites.push((end, page([left + THUMB - end.size[0], top + 5.0]), end.size));
+                        layer.texts.push((format!("{} px", graphics.target_snap_px), page([SNAP_X + SNAP_WIDTH + 6.0, top + 6.0]), black));
                     }
                     self.bar().draw(layer, chrome);
                 }
@@ -902,9 +956,9 @@ mod tests {
         assert!(!sound.on[0]);
         // Off, the slider doesn't move.
         assert_eq!(window.click(Hit::Less(0), &mut sound, &mut graphics), None);
-        assert!(!window.press(Hit::Track(0, 5), at([0.0, 0.0]), &mut sound));
-        assert!(window.press(Hit::Track(1, 20), at([0.0, 0.0]), &mut sound));
-        assert!(window.drag_to(at([SLIDER_X + SLIDER / 2.0, 0.0]), &mut sound));
+        assert!(!window.press(Hit::Track(0, 5), at([0.0, 0.0]), &mut sound, &mut graphics));
+        assert!(window.press(Hit::Track(1, 20), at([0.0, 0.0]), &mut sound, &mut graphics));
+        assert!(window.drag_to(at([SLIDER_X + SLIDER / 2.0, 0.0]), &mut sound, &mut graphics));
         assert_eq!(sound.volume[1], 64);
         assert!(window.drop_drag());
     }
@@ -1152,12 +1206,12 @@ mod tests {
         let line = |line: usize| PAGE_TOP + 1.0 + line as f32 * EXTRA_ROW + 6.0;
         let named = |window: &GameSettings, name: &str| window.button_boxes().iter().any(|(target, _)| target == name);
         window.click(Hit::Tab(EXTRAS), &mut sound, &mut graphics);
-        // A row more and the bar shows: bring back the bar, wheel and thumb test of 5d97c034 then.
-        assert_eq!(EXTRA_LINES, EXTRA_SHOWN, "a row more than the page shows");
-        assert_eq!((window.bar().range(), EXTRA_TEXT_WIDTH), (0, ROW_TEXT_WIDTH), "no bar, and the text as wide as Effect's");
-        assert!(!named(&window, "settings_scroll_down") && !named(&window, "settings_scroll_thumb"));
-        assert!(!window.wheel(at([200.0, line(3)]), 1), "nothing to scroll: the wheel passes on");
-        assert_eq!(window.extras_first, 0);
+        assert_eq!(EXTRA_LINES, EXTRA_SHOWN + 2, "the value rows and target snap scroll");
+        assert_eq!(window.bar().range(), 2);
+        assert!(named(&window, "settings_scroll_down") && named(&window, "settings_scroll_thumb"));
+        assert!(window.wheel(at([200.0, line(3)]), 1));
+        assert_eq!(window.extras_first, 1);
+        window.extras_first = 0;
         // Scrolled a row: each row a line up, the first out of sight, nothing under the last.
         window.extras_first = 1;
         assert_eq!(window.hit(at([12.0, line(0)])), Some(Hit::Switch(1)));
@@ -1165,5 +1219,15 @@ mod tests {
         assert_eq!(window.hit(at([FONT_MORE + 3.0, line(FONT_ROW - 1)])), Some(Hit::Font(1)));
         assert_eq!(window.hit(at([12.0, line(FONT_ROW)])), Some(Hit::Window), "past the last row");
         assert!(!named(&window, "switch:0") && named(&window, "switch:1") && named(&window, "font_more"));
+        // Scrolled to the end, the target-snap slider is the last line and drags 0..192 px.
+        window.extras_first = 2;
+        assert!(named(&window, "target_snap"));
+        let snap_line = SNAP_ROW - window.extras_first;
+        assert_eq!(window.hit(at([SNAP_X + 1.0, line(snap_line)])), Some(Hit::TargetSnap(0)));
+        assert_eq!(window.hit(at([SNAP_X + SNAP_WIDTH - 1.0, line(snap_line)])), Some(Hit::TargetSnap(options::TARGET_SNAP_MAX)));
+        assert!(window.press(Hit::TargetSnap(0), at([SNAP_X, line(snap_line)]), &mut sound, &mut graphics));
+        assert!(window.drag_to(at([SNAP_X + SNAP_WIDTH, line(snap_line)]), &mut sound, &mut graphics));
+        assert_eq!(graphics.target_snap_px, options::TARGET_SNAP_MAX);
+        assert!(window.drop_drag());
     }
 }

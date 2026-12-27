@@ -918,7 +918,7 @@ fn cell_click_point(
 /// portal too (#1252) and through anyone a click walks past. None when a window takes the click, when the click would
 /// talk, attack, swing or pick up instead, or past the map's edge.
 fn ground_click(game: &Game, at: [f32; 2], message: [f32; 2], shift: bool) -> Option<[i32; 2]> {
-    if game.on_ui(at, message) || !matches!(game.world_click(at, shift), crate::WorldClick::Warp | crate::WorldClick::Ground) {
+    if game.on_ui(at, message) || !matches!(game.world_click(at, shift, 0.0), crate::WorldClick::Warp | crate::WorldClick::Ground) {
         return None;
     }
     game.ground_cell(at)
@@ -2435,7 +2435,7 @@ fn game_state(app: &App, game: &Game) -> Value {
         "monster_hp": app.graphics.monster_hp, "monster_level": app.graphics.monster_level, "far_zoom": app.graphics.far_zoom,
         "item_options": app.graphics.item_options, "cooldown_numbers": app.graphics.cooldown_numbers, "exp_hundredths": app.graphics.exp_hundredths,
         "kill_exp": app.graphics.kill_exp, "ui_scale": app.graphics.ui_scale, "ui_size": app.graphics.ui_size,
-        "wasd_walk": app.graphics.wasd_walk, "wheel_target": app.graphics.wheel_target, "target_ring": app.graphics.target_ring,
+        "wasd_walk": app.graphics.wasd_walk, "wheel_target": app.graphics.wheel_target, "target_ring": app.graphics.target_ring, "target_snap_px": app.graphics.target_snap_px,
         "start_maximized": app.graphics.start_maximized,
         "fps_ping": app.graphics.fps_ping, "meter": {"fps": app.meter.fps, "ping_ms": app.meter.ping.map(|ping| ping.as_millis() as u64), "frame_ms": app.meter.frame_ms},
         "navi_icons": app.graphics.navi_icons,
