@@ -1042,6 +1042,12 @@ impl MapSession {
         self.stream.write_all(&encode_lobby_reply(accept, name))
     }
 
+    /// CZ_FRIHEIM_AUCTION: one Auction House window intent line. The server
+    /// re-validates items, zeny, escrow and limits before acting.
+    pub fn auction_intent(&mut self, intent: &str) -> io::Result<()> {
+        self.stream.write_all(&encode_auction_intent(intent))
+    }
+
     /// CZ_MEMORIALDUNGEON_COMMAND. Destroy (command 3) goes only after the player confirms.
     pub fn memorial_command(&mut self, command: u32) -> io::Result<()> {
         self.stream.write_all(&encode_memorial_command(command))

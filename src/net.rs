@@ -393,6 +393,17 @@ pub fn encode_memorial_command(command: u32) -> [u8; 6] {
     packet
 }
 
+/// CZ_FRIHEIM_AUCTION: <id>.W <len>.W <intent>.S, one tab-separated intent
+/// line ("buy\t<listing_id>\t<qty>"). Capped at the server's 512-byte limit.
+pub fn encode_auction_intent(intent: &str) -> Vec<u8> {
+    let body = &intent.as_bytes()[..intent.len().min(508)];
+    let mut packet = Vec::with_capacity(body.len() + 4);
+    packet.extend_from_slice(&CZ_FRIHEIM_AUCTION.to_le_bytes());
+    packet.extend_from_slice(&((body.len() + 4) as u16).to_le_bytes());
+    packet.extend_from_slice(body);
+    packet
+}
+
 /// CZ_REPLY_LOBBY_ADMISSION: 1 enters, 2 declines; the names (rathena reads only the answer).
 pub fn encode_lobby_reply(accept: bool, name: &str) -> Vec<u8> {
     let mut packet = CZ_REPLY_LOBBY_ADMISSION.to_le_bytes().to_vec();
@@ -647,9 +658,8 @@ impl CharSession {
     pub fn connect(server: &CharServer, login: &LoginAccepted, mut on_event: impl FnMut(CharEvent) + Send + 'static) -> io::Result<Self> {
         // Gateway mode dials the char gateway port with the route
         // ticket and ignores the advertised server.ip/port.
-        let mut stream = gateway::open(gateway::Channel::Char, None, || {
-            TcpStream::connect_timeout(&(Ipv4Addr::from(server.ip), server.port).into(), CONNECT_TIMEOUT)
-        })?;
+        let mut stream =
+            gateway::open(gateway::Channel::Char, None, || TcpStream::connect_timeout(&(Ipv4Addr::from(server.ip), server.port).into(), CONNECT_TIMEOUT))?;
         stream.set_nodelay(true)?;
         let mut enter = Vec::with_capacity(17);
         enter.extend_from_slice(&CH_ENTER.to_le_bytes());
@@ -1281,6 +1291,11 @@ const ZC_INSTANCE_WAIT: u16 = 0x02CC;
 const ZC_INSTANCE_STATUS: u16 = 0x02CD;
 const ZC_INSTANCE_NOTIFY: u16 = 0x02CE;
 const CZ_MEMORIALDUNGEON_COMMAND: u16 = 0x02CF;
+/// Friheim Auction House window protocol v1 (private range): CZ intent /
+/// ZC data, tab-separated UTF-8 lines. The server script re-validates
+/// every intent; data lines (BEGIN/ROW/END) never reach the chat window.
+pub const CZ_FRIHEIM_AUCTION: u16 = 0x0F01;
+pub const ZC_FRIHEIM_AUCTION: u16 = 0x0F02;
 /// rathena INSTANCE_NAME_LENGTH: 60 bytes plus the terminating NUL.
 pub const INSTANCE_NAME_LENGTH: usize = 61;
 /// CZ_MEMORIALDUNGEON_COMMAND: destroy the instance. Sent only after the player confirms.

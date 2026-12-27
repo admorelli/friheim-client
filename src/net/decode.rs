@@ -1233,6 +1233,7 @@ pub(crate) fn decode_map_packet(packet: &[u8]) -> Option<MapEvent> {
             idle_limit: u32_at(2 + INSTANCE_NAME_LENGTH + 4),
         },
         ZC_INSTANCE_NOTIFY => MapEvent::InstanceNotify { kind: u32_at(2), time: u32_at(6) },
+        ZC_FRIHEIM_AUCTION => MapEvent::AuctionHouse(String::from_utf8_lossy(&packet[4..]).trim_end_matches('\0').to_owned()),
         _ => return None,
     })
 }

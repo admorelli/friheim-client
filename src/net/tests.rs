@@ -2429,10 +2429,25 @@ fn decodes_memorial_dungeon() {
     assert!(matches!(decode_map_packet(&notify(4, 0)), Some(MapEvent::InstanceNotify { kind: 4, time: 0 })));
 
     assert_eq!(encode_memorial_command(COMMAND_MEMORIALDUNGEON_DESTROY_FORCE), [0xCF, 0x02, 3, 0, 0, 0]);
+
     assert_eq!(
         [ZC_INSTANCE_CREATE, ZC_INSTANCE_WAIT, ZC_INSTANCE_STATUS, ZC_INSTANCE_NOTIFY, CZ_MEMORIALDUNGEON_COMMAND].map(packet_length),
         [Some(65), Some(4), Some(71), Some(10), Some(6)]
     );
+}
+
+#[test]
+fn friheim_auction_house_packets() {
+    // CZ 0x0F01 intent: id, length, tab-separated line.
+    assert_eq!(encode_auction_intent("buy\t7\t3"), [0x01, 0x0F, 11, 0, b'b', b'u', b'y', b'\t', b'7', b'\t', b'3']);
+    // ZC 0x0F02 data line decodes structured, never as chat.
+    let line = "ROW\tlisting\t7\t909\tJellopy\t10\t500\tSeller\t0";
+    let mut packet = vec![0x02, 0x0F, 0, 0];
+    packet.extend_from_slice(line.as_bytes());
+    let len = packet.len() as u16;
+    packet[2..4].copy_from_slice(&len.to_le_bytes());
+    assert!(matches!(decode_map_packet(&packet), Some(MapEvent::AuctionHouse(text)) if text == line));
+    assert_eq!(packet_length(ZC_FRIHEIM_AUCTION), Some(-1));
 }
 
 #[test]

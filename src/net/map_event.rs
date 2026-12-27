@@ -1562,6 +1562,9 @@ pub enum MapEvent {
         time_limit: u32,
         idle_limit: u32,
     },
+    /// ZC_FRIHEIM_AUCTION (0x0F02): one tab-separated Auction House window
+    /// data line (BEGIN/ROW/END). Structured data, never a chat line.
+    AuctionHouse(String),
     /// ZC instance changestatus (0x02CE): rathena `e_instance_notify` and a Unix time (the idle limit on notify 0).
     InstanceNotify {
         kind: u32,
