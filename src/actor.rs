@@ -3343,6 +3343,7 @@ impl Actor {
     /// ZC_STOPMOVE: `stop` becomes its cell and its walk ends. Drawn on the stop cell, or with no path from the drawn
     /// cell to it (`path`), it stands where it's drawn; else it goes to the stop cell's centre at once, showing its walk
     /// for that frame. It faces as it was either way.
+    #[cfg(test)]
     pub fn stop_drawn(&mut self, stop: [i32; 2], path: bool, now: Instant) {
         self.stop_drawn_with(stop, path, now, 3.0);
     }
