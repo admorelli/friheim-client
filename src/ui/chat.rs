@@ -2880,6 +2880,19 @@ pub fn lower_command(text: &str) -> String {
     text[..end].to_ascii_lowercase() + &text[end..]
 }
 
+/// Friheim Auction House intent: `/ah` and `/auction` (with any arguments) become the server
+/// atcommand the Auction House script binds. The client only sends the intent; the server
+/// re-validates items, zeny, escrow and limits. None for any other line.
+pub fn auction_intent(text: &str) -> Option<String> {
+    let text = text.trim();
+    let first = first_word(text).to_ascii_lowercase();
+    if first == "/ah" || first == "/auction" {
+        Some(format!("@ah{}", &text[first.len()..]))
+    } else {
+        None
+    }
+}
+
 /// A line's first word (up to a space): what a command without an argument matches on, the words after it ignored.
 pub fn first_word(text: &str) -> &str {
     text.split(' ').next().unwrap_or_default()
@@ -4328,5 +4341,14 @@ mod tests {
         assert_eq!(rest("/cl", "/cl"), None);
         assert_eq!(rest("/cl ", "/cl"), None);
         assert_eq!(rest("/clan x", "/cl"), None);
+    }
+
+    #[test]
+    fn auction_intent_maps_ah_commands() {
+        assert_eq!(auction_intent("/ah"), Some("@ah".into()));
+        assert_eq!(auction_intent("/AH search Poring Card"), Some("@ah search Poring Card".into()));
+        assert_eq!(auction_intent("/auction claims"), Some("@ah claims".into()));
+        assert_eq!(auction_intent("/ahx"), None);
+        assert_eq!(auction_intent("hello"), None);
     }
 }

@@ -3925,7 +3925,14 @@ impl App {
         let Scene::Game(game) = &mut self.scene else { return };
         let music_was_on = self.sound.on[0];
         let command = chat::lower_command(game.chat.input.trim());
-        if let Some(typed) = navigation::typed(&command, NAVI_SERVICES) {
+        if let Some(intent) = chat::auction_intent(&command) {
+            // Friheim Auction House: send the intent as public chat so the server atcommand
+            // runs even if the whisper box is filled. The server dialogue is the window.
+            let line = std::mem::take(&mut game.chat.input);
+            game.chat.sent(&line);
+            let name = game.me.name.clone();
+            let _ = game.session.chat(&name, &intent);
+        } else if let Some(typed) = navigation::typed(&command, NAVI_SERVICES) {
             let line = std::mem::take(&mut game.chat.input);
             game.chat.sent(&line);
             match typed {
