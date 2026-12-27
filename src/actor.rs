@@ -3239,6 +3239,11 @@ impl Actor {
     /// `begin`. A walk that would be over already plays from now at the speed·10/13 (whole ms). Only the path changes:
     /// a unit already `known` on the map goes on from where it's drawn; a new one starts on `from`'s point, as of now.
     pub fn walk_from(&mut self, from: [i32; 2], sub: [u8; 2], path: Vec<[i32; 2]>, begin: Instant, now: Instant, known: bool) {
+        // A corpse or a unit already fading out never walks again, whatever a late move packet says: the body
+        // used to glide along its old path while the death animation played.
+        if self.dead || self.vanish == Some(1) || self.remove_at.is_some() {
+            return;
+        }
         self.start_walking(now);
         self.cell = from;
         let start = [0, 1].map(|axis| from[axis] as f32 + (f32::from(sub[axis]) - 8.0) / 16.0);
@@ -3248,7 +3253,34 @@ impl Actor {
         }
         let mut steps = arrivals(start, crate::shown_ms(begin), &path, self.step_ms);
         if steps.last().is_some_and(|&(_, arrives)| arrives <= now_ms) {
+            // The walk is already over on the shown clock. A known unit drawn at (or beside) its destination
+            // stands there instead of replaying the whole walk and snapping back at the end (rubber-banding);
+            // a new unit, or one drawn far from the destination, still replays it as catch-up.
+            let drawn = self.position(now);
+            let destination = path.last().copied().unwrap_or(from);
+            let apart = f32::hypot(destination[0] as f32 - drawn[0], destination[1] as f32 - drawn[1]);
+            if known && apart <= 1.0 {
+                self.cell = destination;
+                self.path.clear();
+                self.passed.clear();
+                return;
+            }
             steps = arrivals(start, now_ms, &path, (self.step_ms as u64 * 10 / 13) as f32);
+        }
+        // A known unit may already be drawn past the first node(s) of its new path (a repath while held clicks
+        // keep coming, the server pathing from the cell it is entering). Gliding back to a node behind it is
+        // the visible rubber-band, so drop every leading node the drawn point has already passed: it is nearer
+        // the next node than this one. Node times of the rest stay as the server has them.
+        if known {
+            let drawn = self.position(now);
+            while steps.len() > 1 {
+                let near = |cell: [i32; 2]| f32::hypot(cell[0] as f32 - drawn[0], cell[1] as f32 - drawn[1]);
+                if near(steps[1].0) < near(steps[0].0) {
+                    steps.remove(0);
+                } else {
+                    break;
+                }
+            }
         }
         self.path = steps;
         self.passed.clear();
@@ -3290,15 +3322,34 @@ impl Actor {
         self.passed.clear();
     }
 
+    /// Stops moving where it is drawn, keeping the drawn point (a death): the path, any slide and the walk
+    /// frames go, so the body falls on the spot instead of gliding on along the walk it was in the middle of.
+    pub fn halt(&mut self) {
+        self.path.clear();
+        self.passed.clear();
+        self.sliding = false;
+        self.walk_frames = 0;
+    }
+
     /// ZC_STOPMOVE: `stop` becomes its cell and its walk ends. Drawn on the stop cell, or with no path from the drawn
     /// cell to it (`path`), it stands where it's drawn; else it goes to the stop cell's centre at once, showing its walk
     /// for that frame. It faces as it was either way.
     pub fn stop_drawn(&mut self, stop: [i32; 2], path: bool, now: Instant) {
         let (drawn, at) = (self.position(now), self.at);
         let walking = !self.path.is_empty();
+        let apart = f32::hypot(stop[0] as f32 - drawn[0], stop[1] as f32 - drawn[1]);
         self.stop_at(stop);
         if drawn_cell(drawn) == stop || !path {
             self.at = at;
+        } else if walking && apart <= 3.0 {
+            // The server stopped it a cell or two from where it is drawn: glide the rest of the way at about
+            // its walk speed instead of teleporting onto the stop cell in one frame (rubber-banding). Farther
+            // than that is a real correction and still snaps.
+            self.at = at;
+            let glide_ms = (self.step_ms * apart).clamp(80.0, 300.0) as u64;
+            self.path = vec![(stop, crate::shown_ms(now) + glide_ms)];
+            self.sliding = true;
+            self.walk_frames = u8::MAX;
         } else if walking {
             self.walk_frames = 2;
         }
@@ -3358,12 +3409,10 @@ impl Actor {
             self.swings.retain(|(_, later, _)| *later > now);
             self.play_at_pace(action, start, scale, false);
         }
-        // The shown clock stepped back: nodes it hasn't reached again come back ahead, for the glide. The cell stays
-        // where the walk got to.
-        while let Some(&node) = self.passed.last().filter(|&&(_, arrives)| arrives > now_ms) {
-            self.passed.pop();
-            self.path.insert(0, node);
-        }
+        // The shown clock stepped back (a late-packet correction): passed nodes stay passed. Putting them back
+        // ahead made the unit glide backwards along its path until the clock caught up, the rubber-band. The
+        // drawn point simply closes on the next node more slowly until then; the cell stays where the walk got to.
+        // (Passed nodes stay passed when the shown clock steps back; see the note above.)
         let mut passed = None;
         while let Some(&(next, arrives)) = self.path.first().filter(|&&(_, arrives)| arrives <= now_ms) {
             self.cell = next;
@@ -3376,7 +3425,8 @@ impl Actor {
             let (whole, gone) = (end.saturating_sub(self.last), now_ms.saturating_sub(self.last));
             let before = self.at;
             if whole > 0 && gone > 0 {
-                let share = gone as f32 / whole as f32;
+                // Never overshoot the node on a late frame or a clock jump forward: land on it at most.
+                let share = (gone as f32 / whole as f32).min(1.0);
                 self.at = [0, 1].map(|axis| (target[axis] - self.at[axis]) * share + self.at[axis]);
             }
             let (dx, dz) = (self.at[0] - before[0], self.at[1] - before[1]);
@@ -3393,6 +3443,7 @@ impl Actor {
                 self.at = target;
                 self.animation_started = now;
                 self.sliding = false;
+                self.walk_frames = 0;
                 self.passed.clear();
             }
         }
@@ -3816,14 +3867,19 @@ mod tests {
         let (mut unit, now) = walker(225);
         unit.stop_drawn([14, 10], true, now);
         assert!((unit.position(now)[0] - 13.5).abs() < 0.01);
-        // Drawn at 13.4 (cell 13) with a path: on (14, 10) at once, still facing east, the walk shown one frame.
+        // Drawn at 13.4 (cell 13) with a path: it glides the rest of the way to (14, 10) at about its walk
+        // speed instead of teleporting there in one frame, still facing east and showing the walk meanwhile.
         let (mut unit, now) = walker(210);
         unit.stop_drawn([14, 10], true, now);
-        assert_eq!((unit.position(now), unit.direction), ([14.0, 10.0], east));
-        unit.update(now);
+        assert_eq!((unit.position(now), unit.direction), ([13.4, 10.0], east));
         assert_eq!(unit.animation(now).0, WALK);
-        unit.update(now);
-        assert_ne!(unit.animation(now).0, WALK);
+        let landed = now + Duration::from_millis(200);
+        assert_eq!(unit.update(landed), [14.0, 10.0]);
+        assert_ne!(unit.animation(landed).0, WALK);
+        // Stopped far from where it is drawn: a real correction, still at once.
+        let (mut unit, now) = walker(210);
+        unit.stop_drawn([18, 10], true, now);
+        assert_eq!(unit.position(now), [18.0, 10.0]);
         // No path from the drawn cell: stays where drawn, its cell the stop cell.
         let (mut unit, now) = walker(210);
         let drawn = unit.position(now);
@@ -3838,6 +3894,58 @@ mod tests {
         unit.place_at([13, 10]);
         unit.update(now);
         assert_eq!(unit.direction, east);
+    }
+
+    #[test]
+    fn a_dead_unit_stops_where_it_is_drawn_and_never_walks_again() {
+        let start = ms(0);
+        let mut unit = Actor::new("Poring".into(), None, [12, 10], 0, 150);
+        unit.walk_from([12, 10], [8, 8], vec![[13, 10], [14, 10], [15, 10], [16, 10]], start, start, false);
+        let now = start + Duration::from_millis(350);
+        let drawn = unit.update(now);
+        // Death mid-walk: the body falls on the spot, it does not glide on along the path.
+        unit.halt();
+        unit.vanish = Some(1);
+        assert!(!unit.moving());
+        assert_eq!(unit.update(now + Duration::from_secs(2)), drawn);
+        // A late move packet for the corpse starts nothing.
+        unit.walk_from([14, 10], [8, 8], vec![[15, 10], [16, 10]], now, now, true);
+        assert!(!unit.moving());
+        assert_eq!(unit.position(now), drawn);
+    }
+
+    #[test]
+    fn a_repath_drops_the_nodes_already_passed() {
+        let start = ms(0);
+        let mut unit = Actor::new("a".into(), None, [12, 10], 0, 150);
+        unit.walk_from([12, 10], [8, 8], vec![[13, 10], [14, 10], [15, 10], [16, 10]], start, start, false);
+        // Drawn at 14.6, past (14, 10); the server repaths from (13, 10) through it again.
+        let now = start + Duration::from_millis(390);
+        assert_close(unit.update(now)[0], 14.6);
+        unit.walk_from([13, 10], [8, 8], vec![[14, 10], [15, 10], [16, 10]], now, now, true);
+        // (14, 10) is dropped, so no frame glides back toward it.
+        assert_eq!(unit.path.first().map(|&(cell, _)| cell), Some([15, 10]));
+        let mut before = 14.6;
+        for frame in 1..=10 {
+            let x = unit.update(now + Duration::from_millis(16 * frame))[0];
+            assert!(x >= before, "{x} < {before}");
+            before = x;
+        }
+    }
+
+    #[test]
+    fn a_late_walk_already_at_its_destination_is_not_replayed() {
+        // Known and drawn on the destination: stands there, no replay and no snap back at the end.
+        let mut unit = Actor::new("a".into(), None, [13, 10], 0, 150);
+        unit.set_map([40, 40]);
+        unit.walk_from([10, 10], [8, 8], vec![[11, 10], [12, 10], [13, 10]], ms(0), ms(5000), true);
+        assert!(!unit.moving());
+        assert_eq!((unit.position(ms(5000)), unit.cell), ([13.0, 10.0], [13, 10]));
+        // Known but drawn far from it: the replay is the catch-up, as before.
+        let mut unit = Actor::new("a".into(), None, [10, 10], 0, 150);
+        unit.set_map([40, 40]);
+        unit.walk_from([10, 10], [8, 8], vec![[11, 10], [12, 10], [13, 10]], ms(0), ms(5000), true);
+        assert!(unit.moving());
     }
 
     #[test]
@@ -4414,20 +4522,22 @@ mod tests {
     #[test]
     fn walks_follow_the_server_clock_as_it_changes() {
         let close = |got: &[f32], want: &[f32]| got.iter().zip(want).all(|(a, b)| (a - b).abs() < 2e-3) && got.len() == want.len();
-        // Stepped back 144 ms after shown 992: held a frame, back toward (16, 10) it passed at 900, then on.
+        // Stepped back 144 ms after shown 992: never backwards. It closes on the next node more slowly until
+        // the clock catches up, instead of gliding back toward (16, 10) it passed at 900 (the rubber-band).
         let (x, after) = after_a_clock_change(5, 992, -144, 5);
         assert_close(x, 16.613);
-        assert!(close(&after, &[16.613, 16.341, 16.068, 16.165, 16.262]), "{after:?}");
-        // The same after shown 1072: held at 944, six frames back toward (17, 10), then on.
+        assert!(close(&after, &[16.613, 16.647, 16.680, 16.713, 16.746]), "{after:?}");
+        // The same after shown 1072: held, then on east, no frame behind the one before it.
         let (x, after) = after_a_clock_change(5, 1072, -144, 8);
         assert_close(x, 17.147);
-        assert!(close(&after, &[17.147, 17.125, 17.102, 17.080, 17.058, 17.036, 17.014, 17.112]), "{after:?}");
+        assert!(after.windows(2).all(|pair| pair[1] >= pair[0]), "{after:?}");
+        assert!(after.iter().all(|&at| at >= x), "{after:?}");
         // A packet 100 ms ahead after shown 992: every walk is 100 ms further along at once.
         let (_, after) = after_a_clock_change(5, 992, 100, 3);
         assert!(close(&after, &[17.387, 17.493, 17.600]), "{after:?}");
         // Our own walk the same.
         let (_, after) = after_a_clock_change(0, 992, -144, 5);
-        assert!(close(&after, &[16.613, 16.341, 16.068, 16.165, 16.262]), "{after:?}");
+        assert!(close(&after, &[16.613, 16.647, 16.680, 16.713, 16.746]), "{after:?}");
     }
 
     #[test]
@@ -4534,7 +4644,7 @@ mod tests {
             unit.update(ms(at));
         }
         assert_eq!((unit.update(ms(1400)), unit.moving()), ([5.0, 7.0], false));
-        assert_close(unit.distance, 12.8955);
+        assert_close(unit.distance, 11.9087);
         // A re-path heard after its first node's time (a held walk over a slow link): no frame jumps.
         let mut unit = walker([5, 5], [8, 8], &[[6, 5], [7, 5], [8, 5], [9, 5]], 1000, 1000);
         let mut drawn = unit.update(ms(1000));
@@ -4547,12 +4657,12 @@ mod tests {
             drawn = now;
         }
         assert_eq!(drawn, [9.0, 6.0]);
-        // A frame late for the last node overshoots it, counted, then stands on it, still facing east.
+        // A frame late for the last node lands on it, no overshoot past it, still facing east.
         let mut unit = walker([5, 5], [8, 8], &[[6, 5]], 1000, 1000);
         unit.update(ms(1000));
         assert_close(unit.update(ms(1140))[0], 5.9333);
         assert_eq!((unit.update(ms(1160)), unit.moving()), ([6.0, 5.0], false));
-        assert_close(unit.distance, 5.3333);
+        assert_close(unit.distance, 5.0);
         assert_eq!(unit.rot, 90.000_02);
     }
 

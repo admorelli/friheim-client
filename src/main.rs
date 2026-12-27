@@ -620,6 +620,9 @@ fn turned_round(job: u16) -> bool {
 /// revived (ZC_RESURRECTION) or gone; any other body then lies on its last frame as a corpse and fades out.
 fn fall(actor: &mut Actor, lands: Instant) {
     let (.., die) = actor::combat_actions(actor.kind);
+    // The body falls where it is drawn: without this it kept gliding along its walk path, dead, until the
+    // path ran out or the corpse faded.
+    actor.halt();
     actor.play_at_pace(die, lands, 1.0, true);
     if actor.kind == PLAYER {
         actor.dead = true;
