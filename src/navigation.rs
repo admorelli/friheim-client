@@ -539,6 +539,15 @@ pub fn typed(text: &str, usual: u8) -> Option<Typed> {
     Some(go().unwrap_or(Typed::Unclear))
 }
 
+/// The destination a single typed word names (`/navi aldebaran`, `/nav prt_cas`): the map itself, when the tables
+/// know a map by that name (case and a `.gat` aside, copies as the map they copy). None for any other word, which
+/// the window then searches for instead.
+pub fn destination(tables: &NaviTables, word: &str) -> Option<Target> {
+    let map = navi_map(tables, word);
+    let name = tables.maps.get(&map)?.clone();
+    Some(Target { map, cell: None, monster: None, name })
+}
+
 /// C's atoi: a sign, then digits up to anything else (none: 0).
 fn atoi(text: &str) -> i64 {
     let (sign, digits) = match text.strip_prefix('-') {
@@ -755,6 +764,13 @@ mod tests {
         for text in ["/nav prontera", "/navi prontera", "/navigation prontera"] {
             assert_eq!(typed(text, 101), Some(Typed::Open(Some("prontera".into()))), "{text}");
         }
+        // One word naming a map the tables know is that map itself; any other word searches.
+        let tables = tables();
+        let dest = |word: &str| destination(&tables, word).map(|target| (target.map, target.cell, target.name));
+        assert_eq!(dest("izlude"), Some(("izlude".into(), None, "Izlude".into())));
+        assert_eq!(dest("Prontera.gat"), Some(("prontera".into(), None, "Prontera".into())));
+        assert_eq!(dest("prt_fild08"), Some(("prt_fild08".into(), None, "Prontera Field".into())));
+        assert_eq!(dest("kafra"), None);
         // Anything else is no command, like any other line.
         for text in ["/navi2 prontera 100/100", "/navx prontera 1/2", "navi prontera 1/2", ""] {
             assert_eq!(typed(text, 101), None, "{text}");

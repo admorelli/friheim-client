@@ -3942,15 +3942,22 @@ impl App {
                     );
                 }
                 navigation::Typed::Unclear => game.chat_line(navigation::unclear(&self.messages), CHAT_NAVIGATION),
-                // /naviopen, /nav and a bare /navi open the window; a word after /nav searches for it.
-                navigation::Typed::Open(search) => {
-                    let window = game.open_navigation();
-                    window.typing = true;
-                    if let Some(search) = search {
-                        window.text = search;
-                        window.search(&self.navi_tables);
+                // /naviopen, /nav and a bare /navi open the window. A word after /nav or /navi that names a map
+                // the tables know (`/navi aldebaran`) navigates straight there, like `/navi prt_cas 153/163`
+                // does to its cell; any other word searches for it in the window.
+                navigation::Typed::Open(search) => match search.as_deref().and_then(|word| navigation::destination(&self.navi_tables, word)) {
+                    Some(target) => {
+                        game.navigate(&self.navi_tables, &self.messages, &self.grf, Ok(target), NAVI_SERVICES);
                     }
-                }
+                    None => {
+                        let window = game.open_navigation();
+                        window.typing = true;
+                        if let Some(search) = search {
+                            window.text = search;
+                            window.search(&self.navi_tables);
+                        }
+                    }
+                },
             }
         } else if let Some(shown) = self.sound.command(&command) {
             game.chat.input.clear();
