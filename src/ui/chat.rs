@@ -2829,10 +2829,15 @@ const TRAIT_COMMANDS: [&str; 6] = ["/pow+", "/sta+", "/wis+", "/spl+", "/con+", 
 /// Where a sent line goes, in the game's order.
 #[derive(Debug, PartialEq)]
 pub enum Goes {
-    /// A name in the whisper box whispers any line that isn't a `/` command.
+    /// A name in the whisper box whispers any line that isn't a `/` or `@` command.
     Whisper,
-    /// A `/` line is a command, never chat (an unknown one only prints "Invalid Command").
+    /// A `/` line is a client command, never chat (an unknown one only prints "Invalid Command").
     Command,
+    /// An `@` line is a server command. It always goes as public chat, the only chat
+    /// rAthena parses atcommands from, whatever the whisper box, send-to group or
+    /// battle chat currently says; otherwise it silently vanishes into party,
+    /// guild, clan, team or whisper chat (Allan, 2026-12-27).
+    AtCommand,
     /// With `/battlechat` on, every chat line goes to the battleground team.
     Team,
     /// Otherwise chat: public, party, guild or clan by the send-to group and the line's prefix.
@@ -2841,7 +2846,9 @@ pub enum Goes {
 
 /// Where `text` goes with `whisper_to` in the name box and `/battlechat` on or off.
 pub fn goes(text: &str, whisper_to: &str, battle_chat: bool) -> Goes {
-    if text.starts_with('/') {
+    if text.starts_with('@') {
+        Goes::AtCommand
+    } else if text.starts_with('/') {
         Goes::Command
     } else if !whisper_to.is_empty() {
         Goes::Whisper
@@ -4319,6 +4326,10 @@ mod tests {
         assert_eq!(goes("hello", "", true), Goes::Team);
         assert_eq!(goes("% hello", "", false), Goes::Chat);
         assert_eq!(goes("/who", "Poring", false), Goes::Command);
+        // Friheim: @commands reach the server as public chat even with a whisper
+        // name filled or battle chat on; party/guild send-to is bypassed in Game.
+        assert_eq!(goes("@commands", "Poring", true), Goes::AtCommand);
+        assert_eq!(goes("@go prontera", "", false), Goes::AtCommand);
     }
 
     #[test]

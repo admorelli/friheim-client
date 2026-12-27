@@ -1898,8 +1898,12 @@ impl App {
                     game.chat.mode_icon = game.chat_mode.icon();
                     game.chat.line_toggled(game.chat_mode.chat_line_open());
                 } else {
-                    // The chat's boxes take the typing back from a 1:1 window.
+                    // The chat's boxes take the typing back from a 1:1 window
+                    // and from the navigation search box.
                     game.talks.blur();
+                    if let Some(window) = &mut game.navi_window {
+                        window.typing = false;
+                    }
                     let said = game.chat.click(cursor);
                     game.chat_said(said, &self.messages);
                 }
@@ -3940,6 +3944,7 @@ impl App {
                 navigation::Typed::Go { map, cell, services } => {
                     let map = navigation::navi_map(&self.navi_tables, &map);
                     let name = self.navi_tables.maps.get(&map).cloned().unwrap_or_default();
+                    game.open_navigation().typing = false;
                     game.navigate(
                         &self.navi_tables,
                         &self.messages,
@@ -3954,6 +3959,7 @@ impl App {
                 // does to its cell; any other word searches for it in the window.
                 navigation::Typed::Open(search) => match search.as_deref().and_then(|word| navigation::destination(&self.navi_tables, word)) {
                     Some(target) => {
+                        game.open_navigation().typing = false;
                         game.navigate(&self.navi_tables, &self.messages, &self.grf, Ok(target), NAVI_SERVICES);
                     }
                     None => {
@@ -4695,7 +4701,7 @@ impl App {
                         let text = text.trim();
                         if let Some(name) = room.whisper_to(&game.me.name, text) {
                             game.whisper_room_member(&name, text);
-                        } else if text.starts_with('/') {
+                        } else if text.starts_with('/') || text.starts_with('@') {
                             room_command = Some(text.to_owned());
                         } else if !text.is_empty() {
                             let _ = game.session.chat(&game.me.name, text);
@@ -4759,7 +4765,12 @@ impl App {
             Scene::Game(game) if game.navi_window.as_ref().is_some_and(|window| window.typing) => {
                 let window = game.navi_window.as_mut().unwrap();
                 match key {
-                    Key::Named(NamedKey::Enter) => window.search(&self.navi_tables),
+                    Key::Named(NamedKey::Enter) => {
+                        window.search(&self.navi_tables);
+                        // Searching must not keep the keyboard: the next @commands
+                        // or /navi typed in chat belongs to the chat, not this box.
+                        window.typing = false;
+                    }
                     Key::Named(NamedKey::Escape) => window.typing = false,
                     Key::Named(NamedKey::Backspace) => {
                         window.text.pop();

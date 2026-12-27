@@ -2812,6 +2812,10 @@ impl Game {
                 };
                 return None;
             }
+            chat::Goes::AtCommand => {
+                let _ = self.session.chat(&self.me.name, text);
+                return None;
+            }
             chat::Goes::Command => {}
         }
         // /! /? /ho and the rest show an emotion, by the first word (asked before the other commands, as in the game).

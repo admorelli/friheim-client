@@ -742,7 +742,7 @@ pub fn talk_line(text: &str) -> TalkLine<'_> {
     match text {
         "/q" | "/ㅂ" => TalkLine::Close,
         "/savechat" => TalkLine::Save,
-        _ if text.starts_with('/') => TalkLine::Command(text),
+        _ if text.starts_with('/') || text.starts_with('@') => TalkLine::Command(text),
         _ => TalkLine::Whisper(text),
     }
 }
@@ -1185,6 +1185,7 @@ mod tests {
         assert_eq!(talk_line("/savechat"), TalkLine::Save);
         assert_eq!(talk_line("/where"), TalkLine::Command("/where"));
         assert_eq!(talk_line("/quit"), TalkLine::Command("/quit"));
+        assert_eq!(talk_line("@commands"), TalkLine::Command("@commands"));
     }
 
     #[test]
