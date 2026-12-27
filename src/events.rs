@@ -1493,17 +1493,38 @@ impl App {
             MapEvent::PlayerMove { from, to, start_time, sub } => {
                 let now = control::now();
                 self.server_clock.heard(start_time, Instant::now());
-                let begin = self.server_clock.local(start_time).map_or(now, |at| at + actor::REMOTE_DELAY);
+                // The player's own walk is drawn at the configured reconciliation
+                // level: lockstep (the default) starts it on the server's tick
+                // with no shown delay and no smoothing; looser levels draw it
+                // behind the server and glide corrections, like remote units.
+                // The shown clock itself runs REMOTE_DELAY behind the server.
+                let level = rustnarok_client::friheim_log::reconciliation();
+                let offset = level.player_delay_ms() - actor::REMOTE_DELAY.as_millis() as i64;
+                let begin = self.server_clock.local(start_time).map_or(now, |at| {
+                    if offset >= 0 {
+                        at + std::time::Duration::from_millis(offset as u64)
+                    } else {
+                        at.checked_sub(std::time::Duration::from_millis((-offset) as u64)).unwrap_or(at)
+                    }
+                });
                 let (from, to) = (from.map(i32::from), to.map(i32::from));
                 let gat = &game.world.gat;
                 // No path from the server's source (or it's the destination): from the cell and sub-cell under where
-                // we're drawn; nothing when that's no way either.
+                // we're drawn; nothing when that's no way either. Lockstep takes
+                // the server's destination as-is instead of inventing a path
+                // from the drawn point.
                 let walk = world::find_unit_path(gat, from, to, PLAYER).map(|path| (from, sub, path)).or_else(|| {
-                    let (cell, sub) = game.player.cell_and_sub();
-                    world::find_unit_path(gat, cell, to, PLAYER).map(|path| (cell, sub, path))
+                    if level.exact() {
+                        None
+                    } else {
+                        let (cell, sub) = game.player.cell_and_sub();
+                        world::find_unit_path(gat, cell, to, PLAYER).map(|path| (cell, sub, path))
+                    }
                 });
-                if let Some((from, sub, path)) = walk {
-                    game.player.walk_from(from, sub, path, begin, now, true);
+                match walk {
+                    Some((from, sub, path)) => game.player.walk_from_with(from, sub, path, begin, now, true, level.exact()),
+                    None if level.exact() => game.player.stop_at(to),
+                    None => {}
                 }
                 // A move ordered to near the navigation's cell ends it.
                 if game.navigation.as_ref().is_some_and(|active| navigation::reached(&self.navi_tables, &game.map, to, &active.target)) {
@@ -1526,7 +1547,7 @@ impl App {
                 let now = control::now();
                 let actor = if id == game.account_id { Some(&mut game.player) } else { game.units.get_mut(&id) };
                 if let Some(actor) = actor {
-                    if slide {
+                    if slide && !(id == game.account_id && rustnarok_client::friheim_log::reconciliation().exact()) {
                         // Fallen Angel's feathers fall where the jump lands.
                         game.effects.snapped((id != game.account_id).then_some(id), game.world.cell_position(cell.map(|value| value as f32)));
                         actor.slide_to(cell, now);
@@ -1536,9 +1557,12 @@ impl App {
                         }
                     } else if actor.sliding_to() != Some(cell) {
                         // Where it's drawn, unless it's drawn on another cell with a path to the stop cell.
+                        // The player's own stop glides only as far as the
+                        // reconciliation level allows; lockstep lands at once.
                         let from = actor::drawn_cell(actor.position(now));
                         let path = world::find_path(&game.world.gat, from, cell).is_some();
-                        actor.stop_drawn(cell, path, now);
+                        let glide = if id == game.account_id { rustnarok_client::friheim_log::reconciliation().glide_cells() } else { 3.0 };
+                        actor.stop_drawn_with(cell, path, now, glide);
                     }
                 }
                 if id == game.account_id

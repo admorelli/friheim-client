@@ -16,6 +16,63 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
+/// How closely the player's drawn motion follows the server's word.
+/// `Lockstep` is the strict end: no local prediction, no smoothing glide,
+/// corrections land exactly where the server put the player. The looser
+/// levels trade exactness for a smoother picture (a longer shown delay
+/// and gliding corrections), like the classic client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reconciliation {
+    Loose,
+    Balanced,
+    Tight,
+    Lockstep,
+}
+
+impl Reconciliation {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "loose" | "0" => Some(Self::Loose),
+            "balanced" | "1" => Some(Self::Balanced),
+            "tight" | "2" => Some(Self::Tight),
+            "lockstep" | "3" => Some(Self::Lockstep),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Loose => "loose",
+            Self::Balanced => "balanced",
+            Self::Tight => "tight",
+            Self::Lockstep => "lockstep",
+        }
+    }
+
+    /// How far behind the server tick the player's walk is drawn.
+    pub fn player_delay_ms(self) -> i64 {
+        match self {
+            Self::Loose => 180,
+            Self::Balanced => 72,
+            Self::Tight => 24,
+            Self::Lockstep => 0,
+        }
+    }
+
+    /// How far a stop correction may glide instead of landing at once.
+    pub fn glide_cells(self) -> f32 {
+        match self {
+            Self::Loose | Self::Balanced => 3.0,
+            Self::Tight => 1.0,
+            Self::Lockstep => 0.0,
+        }
+    }
+
+    pub fn exact(self) -> bool {
+        self == Self::Lockstep
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     /// Write the log file at all. Default: true.
@@ -29,6 +86,8 @@ pub struct Config {
     /// Keep the system cursor visible instead of the client's sprite cursor.
     /// Default: false (the Friheim config turns it on for Wayland).
     pub system_cursor: bool,
+    /// `[game] reconciliation`: loose..lockstep. Default: lockstep.
+    pub reconciliation: Reconciliation,
     /// Packet trace mode, as `RUSTNAROK_CLIENT_TRACE` (`1`, `full`, ...).
     pub trace: Option<String>,
     /// Where the effective config came from, for the startup line.
@@ -43,6 +102,7 @@ impl Default for Config {
             log_max_bytes: 5 * 1024 * 1024,
             debug_walk: false,
             system_cursor: false,
+            reconciliation: Reconciliation::Lockstep,
             trace: None,
             source: "built-in defaults".into(),
         }
@@ -110,6 +170,10 @@ fn parse(text: &str, config: &mut Config) -> Vec<String> {
                     config.system_cursor = on;
                 }
             }
+            ("game", "reconciliation") => match Reconciliation::parse(value) {
+                Some(level) => config.reconciliation = level,
+                None => warnings.push(format!("config line {}: reconciliation wants loose|balanced|tight|lockstep, got {value:?}", number + 1)),
+            },
             ("debug", "trace") => {
                 config.trace = match value {
                     "" | "false" | "0" | "off" => None,
@@ -152,6 +216,12 @@ fn load_config() -> (Config, Vec<String>) {
     }
     if let Some(on) = env_flag("RUSTNAROK_CLIENT_SYSTEM_CURSOR") {
         config.system_cursor = on;
+    }
+    if let Ok(level) = std::env::var("RUSTNAROK_CLIENT_RECONCILIATION") {
+        match Reconciliation::parse(&level) {
+            Some(level) => config.reconciliation = level,
+            None => warnings.push(format!("RUSTNAROK_CLIENT_RECONCILIATION wants loose|balanced|tight|lockstep, got {level:?}")),
+        }
     }
     if let Ok(trace) = std::env::var("RUSTNAROK_CLIENT_TRACE") {
         config.trace = Some(trace);
@@ -196,7 +266,7 @@ pub fn init() {
             let guard = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let c = &guard.config;
             format!(
-                "friheim-client {} starting; config={} log={} log_path={} log_max_mb={} debug_walk={} system_cursor={} trace={}",
+                "friheim-client {} starting; config={} log={} log_path={} log_max_mb={} debug_walk={} system_cursor={} reconciliation={} trace={}",
                 env!("CARGO_PKG_VERSION"),
                 c.source,
                 c.log_enabled,
@@ -204,6 +274,7 @@ pub fn init() {
                 c.log_max_bytes / (1024 * 1024),
                 c.debug_walk,
                 c.system_cursor,
+                c.reconciliation.name(),
                 c.trace.as_deref().unwrap_or("off"),
             )
         };
@@ -227,6 +298,10 @@ pub fn config() -> Config {
 pub fn debug_walk() -> bool {
     STATE.get().is_some_and(|state| state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).config.debug_walk)
         || env_flag("RUSTNAROK_CLIENT_DEBUG_WALK").unwrap_or(false)
+}
+
+pub fn reconciliation() -> Reconciliation {
+    std::env::var("RUSTNAROK_CLIENT_RECONCILIATION").ok().and_then(|level| Reconciliation::parse(&level)).unwrap_or_else(|| config().reconciliation)
 }
 
 pub fn system_cursor() -> bool {
@@ -296,11 +371,12 @@ mod tests {
     fn parses_documented_config() {
         let mut config = Config::default();
         let warnings = parse(
-            "[log]\nenabled = true\npath = \"logs/client.log\"\nmax_mb = 2\n\n[debug]\nwalk = true\nsystem_cursor = true\ntrace = \"full\"\n",
+            "[log]\nenabled = true\npath = \"logs/client.log\"\nmax_mb = 2\n\n[game]\nreconciliation = \"tight\"\n\n[debug]\nwalk = true\nsystem_cursor = true\ntrace = \"full\"\n",
             &mut config,
         );
         assert!(warnings.is_empty(), "{warnings:?}");
         assert!(config.log_enabled && config.debug_walk && config.system_cursor);
+        assert_eq!(config.reconciliation, Reconciliation::Tight);
         assert_eq!(config.log_path, PathBuf::from("logs/client.log"));
         assert_eq!(config.log_max_bytes, 2 * 1024 * 1024);
         assert_eq!(config.trace.as_deref(), Some("full"));
@@ -312,6 +388,20 @@ mod tests {
         let warnings = parse("[log]\nenabled = maybe\nbogus = 1\nnonsense\n", &mut config);
         assert_eq!(warnings.len(), 3, "{warnings:?}");
         assert!(config.log_enabled, "bad value keeps the default");
+    }
+
+    #[test]
+    fn reconciliation_levels_run_loose_to_lockstep() {
+        assert_eq!(Config::default().reconciliation, Reconciliation::Lockstep);
+        let levels = [Reconciliation::Loose, Reconciliation::Balanced, Reconciliation::Tight, Reconciliation::Lockstep];
+        assert!(levels.windows(2).all(|pair| pair[0].player_delay_ms() > pair[1].player_delay_ms()));
+        assert_eq!(Reconciliation::Lockstep.player_delay_ms(), 0);
+        assert_eq!(Reconciliation::Lockstep.glide_cells(), 0.0);
+        assert!(Reconciliation::Lockstep.exact() && !Reconciliation::Tight.exact());
+        for level in levels {
+            assert_eq!(Reconciliation::parse(level.name()), Some(level));
+        }
+        assert_eq!(Reconciliation::parse("bogus"), None);
     }
 
     #[test]

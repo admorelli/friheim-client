@@ -601,8 +601,12 @@ impl Game {
         let body = (12 - self.player.direction % 8) % 8;
         let (body, head) = turned(sectors_from(self.player.rot, target), body, self.player.head_direction as u8, target);
         let _ = self.session.change_direction(body, head);
-        self.player.set_direction((12 - body) % 8);
-        self.player.set_head(u16::from(head));
+        // Lockstep: the turn is only drawn when the server says so
+        // (ZC_CHANGE_DIRECTION); looser levels turn at once, as before.
+        if !rustnarok_client::friheim_log::reconciliation().exact() {
+            self.player.set_direction((12 - body) % 8);
+            self.player.set_head(u16::from(head));
+        }
     }
 
     /// What a left click on the world does: talk to an NPC, attack, swing once at a player, pick up an item, or

@@ -26,3 +26,14 @@ system_cursor = true
 # Off unless set; only honoured in play mode "all".
 # Env override: RUSTNAROK_CLIENT_TRACE.
 # trace = "1"
+
+[game]
+# How closely your own movement follows the server's word:
+#   "lockstep" (default) - no local prediction and no smoothing: you move
+#       only when the server agrees, corrections land exactly where the
+#       server put you. Most faithful, least smooth on a bad connection.
+#   "tight"    - drawn 24 ms behind the server, small corrections glide.
+#   "balanced" - drawn 72 ms behind, like other units (the old behaviour).
+#   "loose"    - drawn 180 ms behind, the smoothest and least exact.
+# Env override: RUSTNAROK_CLIENT_RECONCILIATION=loose|balanced|tight|lockstep.
+reconciliation = "lockstep"

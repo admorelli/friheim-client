@@ -422,6 +422,12 @@ The client always writes a timestamped log file (missing images/tables, connecti
 `RUSTNAROK_CLIENT_LOG_PATH` environment variables still override the file. The first log line records the
 client version and the effective config.
 
+`[game] reconciliation` sets how closely your own movement follows the server: `lockstep` (the default)
+draws no local prediction and no smoothing — you move only when the server agrees and corrections land
+exactly where the server put you; `tight` (24 ms behind), `balanced` (72 ms, the old behaviour) and
+`loose` (180 ms) trade exactness for smoothness. `RUSTNAROK_CLIENT_RECONCILIATION` overrides it, so a
+bad feel is one env var or one config line away from the old behaviour.
+
 ### Friheim translucent panels: no see-through footers
 
 Panel bodies are translucent (about 40%) with opaque title bars, text and

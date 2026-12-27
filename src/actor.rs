@@ -3239,6 +3239,15 @@ impl Actor {
     /// `begin`. A walk that would be over already plays from now at the speed·10/13 (whole ms). Only the path changes:
     /// a unit already `known` on the map goes on from where it's drawn; a new one starts on `from`'s point, as of now.
     pub fn walk_from(&mut self, from: [i32; 2], sub: [u8; 2], path: Vec<[i32; 2]>, begin: Instant, now: Instant, known: bool) {
+        self.walk_from_with(from, sub, path, begin, now, known, false);
+    }
+
+    /// `walk_from`, with `exact` for lockstep: the drawn point starts on the
+    /// server's own start point and the path keeps the server's node times
+    /// untouched — no replaying a finished walk, no pruning nodes the drawn
+    /// point already passed, no smoothing. A late packet therefore lands
+    /// mid-path where the server already is, instead of gliding there.
+    pub fn walk_from_with(&mut self, from: [i32; 2], sub: [u8; 2], path: Vec<[i32; 2]>, begin: Instant, now: Instant, known: bool, exact: bool) {
         // A corpse or a unit already fading out never walks again, whatever a late move packet says: the body
         // used to glide along its old path while the death animation played.
         if self.dead || self.vanish == Some(1) || self.remove_at.is_some() {
@@ -3248,11 +3257,11 @@ impl Actor {
         self.cell = from;
         let start = [0, 1].map(|axis| from[axis] as f32 + (f32::from(sub[axis]) - 8.0) / 16.0);
         let now_ms = crate::shown_ms(now);
-        if !known {
+        if !known || exact {
             (self.at, self.last) = (world_point(start, self.half), now_ms);
         }
         let mut steps = arrivals(start, crate::shown_ms(begin), &path, self.step_ms);
-        if steps.last().is_some_and(|&(_, arrives)| arrives <= now_ms) {
+        if !exact && steps.last().is_some_and(|&(_, arrives)| arrives <= now_ms) {
             // The walk is already over on the shown clock. A known unit drawn at (or beside) its destination
             // stands there instead of replaying the whole walk and snapping back at the end (rubber-banding);
             // a new unit, or one drawn far from the destination, still replays it as catch-up.
@@ -3271,7 +3280,7 @@ impl Actor {
         // keep coming, the server pathing from the cell it is entering). Gliding back to a node behind it is
         // the visible rubber-band, so drop every leading node the drawn point has already passed: it is nearer
         // the next node than this one. Node times of the rest stay as the server has them.
-        if known {
+        if known && !exact {
             let drawn = self.position(now);
             while steps.len() > 1 {
                 let near = |cell: [i32; 2]| f32::hypot(cell[0] as f32 - drawn[0], cell[1] as f32 - drawn[1]);
@@ -3335,13 +3344,19 @@ impl Actor {
     /// cell to it (`path`), it stands where it's drawn; else it goes to the stop cell's centre at once, showing its walk
     /// for that frame. It faces as it was either way.
     pub fn stop_drawn(&mut self, stop: [i32; 2], path: bool, now: Instant) {
+        self.stop_drawn_with(stop, path, now, 3.0);
+    }
+
+    /// `stop_drawn` with how far the correction may glide: 0 (lockstep)
+    /// lands on the server's stop cell in the same frame.
+    pub fn stop_drawn_with(&mut self, stop: [i32; 2], path: bool, now: Instant, glide_cells: f32) {
         let (drawn, at) = (self.position(now), self.at);
         let walking = !self.path.is_empty();
         let apart = f32::hypot(stop[0] as f32 - drawn[0], stop[1] as f32 - drawn[1]);
         self.stop_at(stop);
-        if drawn_cell(drawn) == stop || !path {
+        if glide_cells > 0.0 && (drawn_cell(drawn) == stop || !path) {
             self.at = at;
-        } else if walking && apart <= 3.0 {
+        } else if walking && apart <= glide_cells {
             // The server stopped it a cell or two from where it is drawn: glide the rest of the way at about
             // its walk speed instead of teleporting onto the stop cell in one frame (rubber-banding). Farther
             // than that is a real correction and still snaps.
@@ -3912,6 +3927,22 @@ mod tests {
         unit.walk_from([14, 10], [8, 8], vec![[15, 10], [16, 10]], now, now, true);
         assert!(!unit.moving());
         assert_eq!(unit.position(now), drawn);
+    }
+
+    #[test]
+    fn an_exact_walk_lands_where_the_server_already_is() {
+        // Lockstep: a walk packet that arrives late does not replay from the
+        // start or glide from where the player was drawn; the next update
+        // puts the player on the server's own timeline.
+        let mut unit = Actor::new("a".into(), None, [10, 10], 0, 150);
+        unit.stop_at([10, 10]);
+        unit.walk_from_with([10, 10], [8, 8], vec![[11, 10], [12, 10], [13, 10]], ms(1000), ms(1000), true, true);
+        let drawn = unit.update(ms(1000 + unit.step_ms as u64));
+        assert!(drawn[0] > 10.9 && drawn[0] < 11.1, "one step along the server path: {drawn:?}");
+        // A correction back to the start cell lands at once, no glide.
+        unit.stop_drawn_with([10, 10], true, ms(2000), 0.0);
+        assert_eq!(unit.position(ms(2000)), [10.0, 10.0]);
+        assert!(!unit.moving());
     }
 
     #[test]
