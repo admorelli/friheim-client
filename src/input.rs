@@ -3942,8 +3942,15 @@ impl App {
                     );
                 }
                 navigation::Typed::Unclear => game.chat_line(navigation::unclear(&self.messages), CHAT_NAVIGATION),
-                // /naviopen only ever opens the window.
-                navigation::Typed::Open => game.open_navigation().typing = true,
+                // /naviopen, /nav and a bare /navi open the window; a word after /nav searches for it.
+                navigation::Typed::Open(search) => {
+                    let window = game.open_navigation();
+                    window.typing = true;
+                    if let Some(search) = search {
+                        window.text = search;
+                        window.search(&self.navi_tables);
+                    }
+                }
             }
         } else if let Some(shown) = self.sound.command(&command) {
             game.chat.input.clear();

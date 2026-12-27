@@ -506,18 +506,21 @@ pub enum Typed {
     Go { map: String, cell: [u16; 2], services: u8 },
     /// Its `x/y` or its options can't be read.
     Unclear,
-    /// `/naviopen`: the window.
-    Open,
+    /// `/naviopen`, `/nav` or a bare `/navi`: the window, searching for the word after it when there is one
+    /// (`/nav prontera`).
+    Open(Option<String>),
 }
 
 /// A typed navigation, as the game's help on navigation writes it: `/navi <map> <x>/<y>` (or `/navigation`) by the
 /// `usual` services, and `/navi2 <map> <x>/<y> <scroll>/<kafra>/<airship>` (or `/navigation2`), each of those three 1
-/// or 0. Words past those are left unread. None for any other line and for one with too few words (`/navi`, `/navi
-/// prontera`): that's no command at all.
+/// or 0. Words past those are left unread. Friheim also opens the window for `/nav`, a bare `/navi` and
+/// `/nav <word>` / `/navi <word>` (searching for the word), since players type those first. None for any other line.
 pub fn typed(text: &str, usual: u8) -> Option<Typed> {
     let words: Vec<&str> = text.split_whitespace().collect();
     let options = match (words.first()?.to_ascii_lowercase().as_str(), words.len()) {
-        ("/naviopen", _) => return Some(Typed::Open),
+        ("/naviopen", _) => return Some(Typed::Open(None)),
+        ("/nav" | "/navi" | "/navigation", 1) => return Some(Typed::Open(None)),
+        ("/nav" | "/navi" | "/navigation", 2) => return Some(Typed::Open(Some(words[1].to_owned()))),
         ("/navi" | "/navigation", 3..) => None,
         ("/navi2" | "/navigation2", 4..) => Some(words[3]),
         _ => return None,
@@ -744,9 +747,16 @@ mod tests {
         ] {
             assert_eq!(typed(text, 101), Some(Typed::Unclear), "{text}");
         }
-        assert_eq!((typed("/naviopen", 101), typed("/NaviOpen now", 101)), (Some(Typed::Open), Some(Typed::Open)));
-        // Too few words is no command, like any other line.
-        for text in ["/navi", "/navi prontera", "/navigation prontera", "/navi2 prontera 100/100", "/navx prontera 1/2", "navi prontera 1/2", ""] {
+        assert_eq!((typed("/naviopen", 101), typed("/NaviOpen now", 101)), (Some(Typed::Open(None)), Some(Typed::Open(None))));
+        // Friheim: /nav and a bare /navi open the window; one word after them searches for it.
+        for text in ["/nav", "/navi", "/navigation", "/NAV"] {
+            assert_eq!(typed(text, 101), Some(Typed::Open(None)), "{text}");
+        }
+        for text in ["/nav prontera", "/navi prontera", "/navigation prontera"] {
+            assert_eq!(typed(text, 101), Some(Typed::Open(Some("prontera".into()))), "{text}");
+        }
+        // Anything else is no command, like any other line.
+        for text in ["/navi2 prontera 100/100", "/navx prontera 1/2", "navi prontera 1/2", ""] {
             assert_eq!(typed(text, 101), None, "{text}");
         }
     }
