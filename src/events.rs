@@ -601,6 +601,7 @@ impl App {
                     map_type: None,
                     battle: battleground::Battle::default(),
                     queue_window: battle_queue::QueueWindow::default(),
+                    auction: auction::Window::default(),
                     memorial: memorial::Window::default(),
                     memorial_asked: false,
                     storage_log: None,
@@ -4683,6 +4684,14 @@ impl App {
                     game.chat_line(self.messages.get(line).cloned().unwrap_or_default(), CHAT_ERROR);
                 }
             },
+            // Friheim Auction House data line: structured, never chat.
+            MapEvent::AuctionHouse(line) => {
+                let opens = line.starts_with("BEGIN\t");
+                game.auction.apply_line(&line);
+                if opens {
+                    escape::touch(&mut game.esc_order, escape::WindowId::AuctionHouse);
+                }
+            }
             MapEvent::InstanceCreate { name, place } => {
                 game.memorial.instance = Some(memorial::Instance::waiting(name, place));
                 game.show_memorial();

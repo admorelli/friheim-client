@@ -2894,6 +2894,9 @@ impl App {
         if let Some(pick) = &game.package_pick {
             pick.draw(shop_layer.esc(W::PackagePick), &assets.chrome, &assets.package, icons, items, messages, font, pointer.0);
         }
+        if game.auction.frame.open {
+            game.auction.draw(shop_layer.esc(W::AuctionHouse), &assets.chrome, font, pointer.0);
+        }
         if game.memorial.frame.open {
             game.memorial.draw(shop_layer.esc(W::Memorial), &assets.chrome, font, messages, pointer.0, memorial::unix_now());
         }

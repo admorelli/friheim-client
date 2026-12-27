@@ -809,6 +809,18 @@ impl App {
                     _ => {}
                 }
             }
+            // The Friheim Auction House window: clicks select, switch tabs
+            // or send one intent the server re-validates.
+            Scene::Game(game) if on(Esc(W::AuctionHouse)) => {
+                if let Some(hit) = game.auction.hit(cursor) {
+                    if let Some(intent) = game.auction.click(hit) {
+                        let _ = game.session.auction_intent(&intent);
+                    }
+                    if !game.auction.frame.open {
+                        escape::remove(&mut game.esc_order, escape::WindowId::AuctionHouse);
+                    }
+                }
+            }
             // The memorial window: drag is a press; a click closes, or asks before Destroy.
             Scene::Game(game) if on(Esc(W::Memorial)) => match game.memorial.hit(cursor) {
                 Some(memorial::Hit::Title(title)) => {
@@ -2731,6 +2743,7 @@ impl App {
                 _ if game.enchant.as_ref().is_some_and(|window| window.hit(self.cursor).is_some()) => {
                     game.enchant.as_mut().unwrap().wheel(self.cursor, rows, &game.inventory.items);
                 }
+                _ if game.auction.frame.open && game.auction.hit(self.cursor).is_some() => game.auction.wheel(rows),
                 _ if on_cashshop => game.cashshop.as_mut().unwrap().scroll_at(self.cursor, rows),
                 _ if game.navi_window.as_ref().is_some_and(|window| window.hit(self.cursor).is_some()) => {
                     game.navi_window.as_mut().unwrap().scroll_at(self.cursor, rows);
@@ -3933,12 +3946,12 @@ impl App {
         let music_was_on = self.sound.on[0];
         let command = chat::lower_command(game.chat.input.trim());
         if let Some(intent) = chat::auction_intent(&command) {
-            // Friheim Auction House: send the intent as public chat so the server atcommand
-            // runs even if the whisper box is filled. The server dialogue is the window.
+            // Friheim Auction House: /ah opens the graphical window over
+            // the private intent packet; nothing goes to chat. The server
+            // re-validates everything and answers with window data.
             let line = std::mem::take(&mut game.chat.input);
             game.chat.sent(&line);
-            let name = game.me.name.clone();
-            let _ = game.session.chat(&name, &intent);
+            let _ = game.session.auction_intent(&intent);
         } else if let Some(typed) = navigation::typed(&command, NAVI_SERVICES) {
             let line = std::mem::take(&mut game.chat.input);
             game.chat.sent(&line);
@@ -4825,6 +4838,17 @@ impl App {
                     game.sync_esc();
                 }
             }
+            // The Auction House window's fields: Enter searches / acts.
+            Scene::Game(game) if game.auction.frame.open && game.auction.focus.is_some() => match key {
+                Key::Named(NamedKey::Enter) => {
+                    if let Some(intent) = game.auction.enter() {
+                        let _ = game.session.auction_intent(&intent);
+                    }
+                }
+                Key::Named(NamedKey::Escape) => game.auction.focus = None,
+                Key::Named(NamedKey::Backspace) => game.auction.backspace(),
+                _ => game.auction.type_text(event.text.as_deref().unwrap_or_default()),
+            },
             Scene::Game(game) if game.catalog.is_some() && matches!(key, Key::Named(NamedKey::Escape)) => game.close_catalog(),
             Scene::Game(game) if game.catalog.as_ref().is_some_and(|catalog| catalog.focus.is_some()) => {
                 let catalog = game.catalog.as_mut().unwrap();

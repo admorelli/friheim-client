@@ -1478,6 +1478,7 @@ fn game_state(app: &App, game: &Game) -> Value {
                 .map(|(name, area)| json!({"kind": "button", "name": name, "box": area})),
         )
         .chain(game.memorial.button_boxes().into_iter().map(|(name, area)| json!({"kind": "button", "name": name, "box": area})))
+        .chain(game.auction.button_boxes().into_iter().map(|(name, area)| json!({"kind": "button", "name": name, "box": area})))
         .chain(
             game.emotion_list.iter().flat_map(crate::emotion_list::List::button_boxes).map(|(name, area)| json!({"kind": "button", "name": name, "box": area})),
         )
@@ -2328,6 +2329,13 @@ fn game_state(app: &App, game: &Game) -> Value {
             })
         })
         .into();
+    // The Friheim Auction House window: tab, status and row count.
+    state["auction_house"] = if game.auction.frame.open {
+        json!({"tab": format!("{:?}", game.auction.tab), "status": game.auction.status, "rows": game.auction.rows.len(),
+               "row_names": game.auction.rows.iter().map(|row| row.name.clone()).collect::<Vec<_>>()})
+    } else {
+        json!(null)
+    };
     // The RSM 2 model instances standing on the map.
     state["rsm2_models"] = game.world.rsm_2_models.into();
     state["rsm2_moving"] = game.world.rsm_2_moving().into();
@@ -2631,6 +2639,7 @@ const FIELD_GRADES: &[(&str, Grade)] = {
         ("achievements", Fair),
         ("aimed_skill", Fair),
         ("announcements", Fair),
+        ("auction_house", Fair),
         ("bar_order", Assist),
         ("bars", Assist),
         ("basic_info", Fair),

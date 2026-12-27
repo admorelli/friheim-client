@@ -915,6 +915,7 @@ impl Game {
             esc(BattleQueue, self.queue_window.covers(cursor)),
             self.storage_log.as_ref().is_some_and(|log| log.covers(cursor)).then_some(Top::GuildStorageLog),
             self.cart_choice.as_ref().is_some_and(|choice| choice.hit(cursor).is_some()).then_some(Top::CartChoice),
+            esc(AuctionHouse, self.auction.frame.open && self.auction.hit(cursor).is_some()),
             esc(Memorial, self.memorial.frame.open && self.memorial.hit(cursor).is_some()),
             esc(PackagePick, self.package_pick.as_ref().is_some_and(|pick| pick.hit(cursor).is_some())),
             esc(FriendAsked, asked(self.friend_asked.is_some())),
@@ -3508,6 +3509,7 @@ impl Game {
             || self.homunculus_window.typing
             || self.quest_window.typing
             || self.catalog.as_ref().is_some_and(|catalog| catalog.focus.is_some())
+            || (self.auction.frame.open && self.auction.focus.is_some())
             || self.talks.typing()
             || self.away_prompt.is_some()
             || self.minimap_window.naming()
@@ -4217,6 +4219,7 @@ impl Game {
             own(&mut self.minimap_window.frame, minimap_window::HEIGHT),
             own(&mut self.say.frame, say).shown(said),
             own(&mut self.achievement_window.frame, achievement::HEIGHT),
+            title(&mut self.auction.frame, auction::HEIGHT, Top::Esc(AuctionHouse)),
             own(&mut self.memorial.frame, memorial),
             own(&mut self.deal_frame, shop::DEAL_SIZE[1]),
             title(&mut self.queue_window.frame, battle_queue::HEIGHT, Top::Esc(BattleQueue)),
@@ -4574,6 +4577,7 @@ impl Game {
             ChatSettings => self.chat.settings.is_some(),
             PartyBooking => self.booking.is_some(),
             BattleQueue => self.queue_window.frame.open,
+            AuctionHouse => self.auction.frame.open,
             Memorial => self.memorial.frame.open,
             MemorialAsked => self.memorial_asked,
             PackagePick => self.package_pick.is_some(),
@@ -4926,6 +4930,10 @@ impl Game {
             ChatSettings => self.chat.settings = None,
             PartyBooking => self.booking = None,
             BattleQueue => self.queue_window.frame.open = false,
+            AuctionHouse => {
+                self.auction.frame.open = false;
+                self.auction.focus = None;
+            }
             Memorial => {
                 self.memorial.frame.open = false;
                 self.memorial_asked = false;
@@ -5779,6 +5787,7 @@ mod tests {
     /// a frame docked to another window, behind a `drag_to` of its module that does more than move it, or fixed.
     const FRAMES: &[(&str, usize, usize)] = &[
         ("achievement", 1, 0),
+        ("auction", 1, 0),
         ("bank", 1, 0),
         ("basic_info", 1, 0),
         ("battle_queue", 1, 0),

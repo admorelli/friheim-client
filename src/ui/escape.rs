@@ -140,6 +140,8 @@ pub enum WindowId {
     FriendSetup,
     /// The away-message box.
     AwayMessage,
+    /// The Friheim Auction House window.
+    AuctionHouse,
     /// The memorial dungeon window.
     Memorial,
     /// Destroy asks yes or no in the message box.
@@ -260,6 +262,7 @@ impl WindowId {
         Self::ChatSettings,
         Self::PartyBooking,
         Self::BattleQueue,
+        Self::AuctionHouse,
         Self::Memorial,
         Self::MemorialAsked,
         Self::PackagePick,
@@ -365,6 +368,7 @@ impl WindowId {
             Self::Whisper => "Whisper",
             Self::FriendSetup => "FriendSetup",
             Self::AwayMessage => "AwayMessage",
+            Self::AuctionHouse => "AuctionHouse",
             Self::Memorial => "Memorial",
             Self::MemorialAsked => "MemorialAsked",
             Self::PackagePick => "PackagePick",

@@ -1648,6 +1648,8 @@ struct Game {
     map_type: Option<u16>,
     /// The battleground queue's window, the battleground queued for (and how many wait), and its question up.
     queue_window: battle_queue::QueueWindow,
+    /// The Friheim Auction House window (server-driven snapshots).
+    auction: auction::Window,
     /// The memorial dungeon, and whether Destroy is asking yes or no.
     memorial: memorial::Window,
     memorial_asked: bool,

@@ -2887,17 +2887,32 @@ pub fn lower_command(text: &str) -> String {
     text[..end].to_ascii_lowercase() + &text[end..]
 }
 
-/// Friheim Auction House intent: `/ah` and `/auction` (with any arguments) become the server
-/// atcommand the Auction House script binds. The client only sends the intent; the server
-/// re-validates items, zeny, escrow and limits. None for any other line.
+/// Friheim Auction House window intent: `/ah` and `/auction` open the
+/// graphical window on a tab (`search <name>`, `list`, `orders`, `mine`,
+/// `claims`, `history`). The intent travels on the private CZ 0x0F01
+/// packet, never chat; the server re-validates items, zeny, escrow and
+/// limits. None for any other line. (`@ah` typed as an atcommand and the
+/// city brokers keep the NPC dialogue.)
 pub fn auction_intent(text: &str) -> Option<String> {
     let text = text.trim();
     let first = first_word(text).to_ascii_lowercase();
-    if first == "/ah" || first == "/auction" {
-        Some(format!("@ah{}", &text[first.len()..]))
-    } else {
-        None
+    if first != "/ah" && first != "/auction" {
+        return None;
     }
+    let rest = text[first.len()..].trim();
+    let (verb, arg) = match rest.split_once(' ') {
+        Some((verb, arg)) => (verb.to_ascii_lowercase(), arg.trim()),
+        None => (rest.to_ascii_lowercase(), ""),
+    };
+    Some(match verb.as_str() {
+        "search" if !arg.is_empty() => format!("browse\t{arg}"),
+        "list" | "sell" => "sell".to_owned(),
+        "orders" => "orders".to_owned(),
+        "mine" => "mine".to_owned(),
+        "claims" => "claims".to_owned(),
+        "history" => "history".to_owned(),
+        _ => "open".to_owned(),
+    })
 }
 
 /// A line's first word (up to a space): what a command without an argument matches on, the words after it ignored.
@@ -4356,9 +4371,10 @@ mod tests {
 
     #[test]
     fn auction_intent_maps_ah_commands() {
-        assert_eq!(auction_intent("/ah"), Some("@ah".into()));
-        assert_eq!(auction_intent("/AH search Poring Card"), Some("@ah search Poring Card".into()));
-        assert_eq!(auction_intent("/auction claims"), Some("@ah claims".into()));
+        assert_eq!(auction_intent("/ah"), Some("open".into()));
+        assert_eq!(auction_intent("/AH search Poring Card"), Some("browse\tPoring Card".into()));
+        assert_eq!(auction_intent("/auction claims"), Some("claims".into()));
+        assert_eq!(auction_intent("/ah list"), Some("sell".into()));
         assert_eq!(auction_intent("/ahx"), None);
         assert_eq!(auction_intent("hello"), None);
     }
