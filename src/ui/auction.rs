@@ -1,25 +1,30 @@
 //! The Friheim Auction House window: Browse/Search, Sell, Buy Orders,
 //! Mine, Claims and History in one graphical window.
 //!
-//! Protocol v1/v2 (private packets CZ 0x0F01 / ZC 0x0F02): the window
-//! only sends tab-separated intents; the server re-validates items,
-//! payment, escrow, fees and limits and answers with BEGIN/ROW/END data
-//! lines. Nothing Auction House reaches the chat window. The server is
+//! Protocol (private packets CZ 0x0F01 / ZC 0x0F02): the window only
+//! sends tab-separated intents; the server re-validates items, payment,
+//! escrow, fees and limits and answers with BEGIN/ROW/END data lines.
+//! Nothing Auction House reaches the chat window. The server is
 //! authoritative: a row here is a snapshot, never a promise, and every
 //! action's reply is a fresh snapshot with a status line.
 //!
-//! Multiple payment units (v2, backwards compatible — see
-//! `docs/auction-house-units.md` in friheim-market-ui for the contract):
-//! a listing/order/claim is priced in ONE unit: zeny, an episode coin or
-//! token, another valuable item (Blessings included), a barter item the
-//! seller names, credits earned through gameplay, or cosmetic credits
-//! (kept separate, cosmetics only). Units are never converted into each
-//! other here: there is no exchange rate, no combined total, and price
-//! sorting groups by unit before comparing amounts within that unit.
-//! The server advertises the units it actually accepts with `UNIT`
-//! lines; until it does, only zeny can be sent (the v1 intents, byte for
-//! byte) and every other unit is shown but refused locally with an
-//! honest status instead of silently falling back to zeny.
+//! Multiple currencies (see `docs/auction-house-currencies.md` in
+//! friheim-market-ui, mirroring the deployed server script
+//! `npc/custom/friheim/auction_house.txt` `OnAhWindow` and its
+//! `friheim_ah_currency` catalogue): a listing/order/claim is priced in
+//! ONE currency — zeny, an episode coin/token or other valuable as an
+//! item currency (`blacksmith_blessing`, `mora_coin`, …), any stackable
+//! item as `barter_<item id>`, earned credits from gameplay only, or
+//! cosmetic credits (separate balance, costume items only). Currencies
+//! are never converted into each other here: there is no exchange rate,
+//! no combined total, and price sorting groups by currency before
+//! comparing amounts within that currency. Opening the currency picker
+//! sends the `currencies` intent; its snapshot (catalogue rows plus a
+//! balance row per currency) is the server's word on what is enabled,
+//! the tax and the max price. Until it arrives only zeny can be sent
+//! (the v1 intents, byte for byte) and every other currency is shown
+//! but refused locally with an honest status instead of silently
+//! falling back to zeny.
 
 use rustnarok_client::text::Font;
 
@@ -37,7 +42,7 @@ const TAB_Y: f32 = TITLE_HEIGHT + 4.0;
 const TAB_H: f32 = 20.0;
 const FIELD_Y: f32 = TAB_Y + TAB_H + 16.0;
 const FIELD_H: f32 = 18.0;
-/// The unit/filter/sort control row under the fields.
+/// The currency/filter/sort control row under the fields.
 const CONTROL_Y: f32 = FIELD_Y + FIELD_H + 8.0;
 const CONTROL_H: f32 = 20.0;
 const LIST_Y: f32 = CONTROL_Y + CONTROL_H + 18.0;
@@ -45,7 +50,7 @@ const ROW_H: f32 = 18.0;
 const VISIBLE: usize = 14;
 const TEXT: [u8; 3] = [0, 0, 0];
 const MUTED: [u8; 3] = [0x55, 0x55, 0x55];
-/// The unit picker overlay: an opaque box over the list.
+/// The currency picker overlay: an opaque box over the list.
 const PICKER: [f32; 4] = [8.0, CONTROL_Y + CONTROL_H + 2.0, 392.0, 224.0];
 const PICKER_VISIBLE: usize = 11;
 
@@ -92,52 +97,63 @@ impl Tab {
     }
 }
 
-/// One payment unit the window can price in. The catalogue is extensible:
-/// the built-in entries below are the display fallback, and the server
-/// adds, renames, enables and balances units with `UNIT` lines (see the
-/// contract doc). `enabled` means the server advertised it as accepted;
-/// only zeny starts enabled, matching the v1 server.
+/// One currency the window can price in, mirroring a row of the server
+/// catalogue (`friheim_ah_currency`) plus the client-side `barter`
+/// pseudo-entry. The built-in entries below are the display fallback;
+/// the server's `currencies` snapshot overrides label, kind, backing
+/// item, enabled, tax, max price and balance, and can add currencies
+/// (a new episode token is a new catalogue row, no client patch).
+/// `enabled` means the server advertised it as accepted; only zeny
+/// starts enabled, so nothing non-zeny is sent before the snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Unit {
-    pub id: String,
+pub struct Currency {
+    /// Catalogue code (`zeny`, `mora_coin`, `earned_credit`, …), at
+    /// most 32 characters; `barter` for the pseudo-entry.
+    pub code: String,
     pub label: String,
-    /// currency | episode | valuable | barter | earned | cosmetic
-    pub category: String,
-    /// Backing item for item-backed units (episode coins, Blessings, …);
-    /// 0 for zeny/credits and for generic barter (seller names the item).
+    /// zeny | item | earned_credit | cosmetic_credit | barter
+    pub kind: String,
+    /// Backing item for item currencies (episode coins, Blacksmith
+    /// Blessing, …); 0 for zeny/credits and for generic barter (the
+    /// seller names the item, sent as `barter_<item id>`).
     pub item_id: u32,
-    /// The player's balance as last sent by the server; `None` = unknown,
-    /// shown as "—", never guessed.
+    /// The player's balance as last sent by the server; `None` =
+    /// unknown, shown as "—", never guessed.
     pub balance: Option<u64>,
     pub enabled: bool,
+    /// Sale tax in this currency, in percent (seller-paid sink).
+    pub tax_percent: u32,
+    /// Highest price per unit the server accepts in this currency.
+    pub max_price: u64,
 }
 
-impl Unit {
-    fn builtin(id: &str, label: &str, category: &str, item_id: u32) -> Self {
-        Self { id: id.to_owned(), label: label.to_owned(), category: category.to_owned(), item_id, balance: None, enabled: id == "zeny" }
+impl Currency {
+    fn builtin(code: &str, label: &str, kind: &str, item_id: u32, tax_percent: u32, max_price: u64) -> Self {
+        Self { code: code.to_owned(), label: label.to_owned(), kind: kind.to_owned(), item_id, balance: None, enabled: code == "zeny", tax_percent, max_price }
     }
 
-    fn category_label(&self) -> &'static str {
-        match self.category.as_str() {
-            "currency" => "Currency",
-            "episode" => "Episode coin/token",
-            "valuable" => "Valuable",
+    fn kind_label(&self) -> &'static str {
+        match self.kind.as_str() {
+            "zeny" => "Currency",
+            "item" => "Item currency",
             "barter" => "Barter item",
-            "earned" => "Earned credits",
-            "cosmetic" => "Cosmetic credits",
-            _ => "Unit",
+            "earned_credit" => "Earned credits",
+            "cosmetic_credit" => "Cosmetic credits",
+            _ => "Currency",
         }
     }
 
-    /// Picker line: category, name, backing item and honest availability.
+    /// Picker line: kind, name, backing item, balance, tax and honest
+    /// availability.
     fn picker_label(&self) -> String {
-        let mut label = format!("[{}] {}", self.category_label(), self.label);
+        let mut label = format!("[{}] {}", self.kind_label(), self.label);
         if self.item_id > 0 {
             label.push_str(&format!(" (item {})", self.item_id));
         }
         if let Some(balance) = self.balance {
             label.push_str(&format!(" — you have {}", group(balance)));
         }
+        label.push_str(&format!(" — tax {}%", self.tax_percent));
         if !self.enabled {
             label.push_str(" — not enabled yet");
         }
@@ -145,60 +161,46 @@ impl Unit {
     }
 }
 
-/// The built-in catalogue. Item IDs are the renewal item DB's (checked
-/// against friheim-server `db/re/item_db_etc.yml`); the server's `UNIT`
-/// lines override label/category/item/balance and decide what is really
-/// accepted, so this list can grow server-side without a client patch.
-pub fn builtin_units() -> Vec<Unit> {
+/// The built-in catalogue, in the server's seeded sort order; item IDs,
+/// tax and caps from `friheim_ah_currency`'s seed rows. The server's
+/// `currencies` snapshot overrides all of it, so this list can grow
+/// server-side without a client patch. `barter` is last: it has no
+/// catalogue row, the seller/buyer names the item and the code sent is
+/// `barter_<item id>` (server-validated stackable item, 5% tax, max
+/// price 100,000).
+pub fn builtin_currencies() -> Vec<Currency> {
     [
-        // Money and Friheim's own units. Earned credits come from playing
-        // (never bought, no pay-to-win); cosmetic credits are separate
-        // and only ever price cosmetics — the server enforces both.
-        ("zeny", "Zeny", "currency", 0),
-        ("credits_earned", "Credits (earned in game)", "earned", 0),
-        ("credits_cosmetic", "Cosmetic Credits", "cosmetic", 0),
-        ("blessings", "Blessings", "valuable", 6635), // Blacksmith Blessing
-        ("barter", "Barter (name an item)", "barter", 0),
-        // Episode / instance coins and tokens.
-        ("manuk_coin", "Manuk Coin", "episode", 6080),
-        ("splendide_coin", "Splendide Coin", "episode", 6081),
-        ("mora_coin", "Mora Coin", "episode", 6380),
-        ("eden_merit_badge", "Eden Merit Badge", "episode", 6495),
-        ("temporal_crystal", "Temporal Crystal", "episode", 6607),
-        ("coagulated_spell", "Coagulated Spell", "episode", 6608),
-        ("geffen_coin", "Geffen Coin (Magic Tournament)", "episode", 6671),
-        ("gray_shard", "Gray Shard", "episode", 6672),
-        ("honor_token", "Honor Token", "episode", 6919),
-        ("charleston_parts", "Charleston Parts", "episode", 6752),
-        ("schwarz_honor_token", "Schwarz's Honor Token", "episode", 25155),
-        ("illusion_stone", "Illusion Stone", "episode", 25271),
-        ("amethyst_fragment", "Amethyst Fragment", "episode", 1000405),
-        ("snow_flower", "Snow Flower", "episode", 1000608),
-        // Other valuables players already trade in.
-        ("mithril_coin", "Mithril Coin", "valuable", 674),
-        ("platinum_coin", "Platinum Coin", "valuable", 677),
-        ("gold_coin", "Gold Coin", "valuable", 671),
-        ("dead_branch", "Dead Branch", "valuable", 604),
-        ("old_card_album", "Old Card Album", "valuable", 616),
-        ("bloody_branch", "Bloody Branch", "valuable", 12103),
-        ("valor_badge", "Valor Badge", "valuable", 7829),
-        ("bravery_badge", "Bravery Badge", "valuable", 7828),
-        ("kvm_badge", "KVM Badge", "valuable", 6376),
-        ("war_badge", "War Badge", "valuable", 7773),
-        ("siege_guild_coin", "Siege Guild Coin", "valuable", 6615),
-        ("endless_tower_coin", "Endless Tower Coin", "valuable", 6368),
-        ("arena_coin", "Arena Coin", "valuable", 6365),
-        ("gvg_coin", "GvG Coin", "valuable", 6364),
+        ("zeny", "Zeny", "zeny", 0, 5, 500_000_000),
+        ("blacksmith_blessing", "Blacksmith Blessing", "item", 6635, 5, 10_000),
+        ("mora_coin", "Mora Coin", "item", 6380, 5, 100_000),
+        ("manuk_coin", "Manuk Coin", "item", 6080, 5, 100_000),
+        ("splendide_coin", "Splendide Coin", "item", 6081, 5, 100_000),
+        ("eden_merit_badge", "Eden Merit Badge", "item", 6495, 5, 100_000),
+        ("kvm_badge", "KVM Badge", "item", 6376, 5, 100_000),
+        ("war_badge", "War Badge", "item", 7773, 5, 100_000),
+        ("geffen_magic_coin", "Geffen Magic Coin", "item", 6671, 5, 100_000),
+        ("gray_shard", "Gray Shard", "item", 6672, 5, 100_000),
+        ("temporal_crystal", "Temporal Crystal", "item", 6607, 5, 100_000),
+        ("bloody_coin", "Bloody Coin", "item", 7642, 5, 100_000),
+        // Earned credits come from playing (never bought, no
+        // pay-to-win); cosmetic credits are a separate balance and
+        // only ever price costume items, at 0% tax. The server
+        // enforces both; they never convert into each other or zeny.
+        ("earned_credit", "Earned Credits", "earned_credit", 0, 5, 1_000_000),
+        ("cosmetic_credit", "Cosmetic Credits", "cosmetic_credit", 0, 0, 1_000_000),
+        ("barter", "Barter (name an item)", "barter", 0, 5, 100_000),
     ]
     .into_iter()
-    .map(|(id, label, category, item_id)| Unit::builtin(id, label, category, item_id))
+    .map(|(code, label, kind, item_id, tax_percent, max_price)| Currency::builtin(code, label, kind, item_id, tax_percent, max_price))
     .collect()
 }
 
-/// One server row: `ROW kind id item_id name amount price extra refine`
-/// plus the v2 tail `unit_id pay_item_id pay_name` (absent = zeny).
-/// `price` is per unit of the listed item, in `unit_id` units; for
-/// claims it is the total proceeds in that unit.
+/// One server row: `ROW kind id item_id name amount price extra
+/// refine` plus the appended `currency_code currency_item_id` tail
+/// (absent = zeny, old rows). `price` is per unit of the listed item,
+/// in `currency_code` units; for claims it is the total proceeds in
+/// that currency. Catalogue/balance rows of the `currencies` answer
+/// are handled in `apply_line`, never listed here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub kind: String,
@@ -209,14 +211,13 @@ pub struct Row {
     pub price: u64,
     pub extra: String,
     pub refine: u32,
-    pub unit_id: String,
-    pub pay_item_id: u32,
-    pub pay_name: String,
+    pub currency_code: String,
+    pub currency_item_id: u32,
 }
 
 impl Row {
     fn parse(fields: &[&str]) -> Option<Self> {
-        if fields.len() < 9 || fields[0] != "ROW" {
+        if fields.len() < 9 || fields[0] != "ROW" || fields[1] == "currency" || fields[1] == "balance" {
             return None;
         }
         Some(Self {
@@ -228,9 +229,8 @@ impl Row {
             price: fields[6].parse().unwrap_or(0),
             extra: fields[7].to_owned(),
             refine: fields[8].parse().unwrap_or(0),
-            unit_id: fields.get(9).filter(|unit| !unit.is_empty()).map_or_else(|| "zeny".to_owned(), |unit| (*unit).to_owned()),
-            pay_item_id: fields.get(10).and_then(|item| item.parse().ok()).unwrap_or(0),
-            pay_name: fields.get(11).map_or_else(String::new, |name| (*name).to_owned()),
+            currency_code: fields.get(9).filter(|code| !code.is_empty()).map_or_else(|| "zeny".to_owned(), |code| (*code).to_owned()),
+            currency_item_id: fields.get(10).and_then(|item| item.parse().ok()).unwrap_or(0),
         })
     }
 
@@ -238,26 +238,23 @@ impl Row {
         if self.refine > 0 { format!("+{} {}", self.refine, self.name) } else { self.name.clone() }
     }
 
-    /// "500z", "3 x Mora Coin", "2 x Blessings", "10 Credits (earned in
-    /// game)", "2 x <barter item>". The unit is always named — a bare
-    /// number would imply zeny and invite a conversion that does not exist.
-    fn price_label(&self, units: &[Unit]) -> String {
+    /// "500z", "3 x Mora Coin", "2 x Blacksmith Blessing", "10 x
+    /// Earned Credits", "2 x item 12103" (barter). The currency is
+    /// always named — a bare number would imply zeny and invite a
+    /// conversion that does not exist. An unknown code still renders
+    /// honestly under its own code.
+    fn price_label(&self, currencies: &[Currency]) -> String {
         if self.price == 0 {
             return String::new();
         }
-        if self.unit_id == "zeny" {
+        if self.currency_code == "zeny" {
             return format!("{}z", group(self.price));
         }
-        let name = if !self.pay_name.is_empty() {
-            self.pay_name.clone()
-        } else {
-            match self.unit_id.as_str() {
-                // Short forms that fit the price column; the picker and
-                // balances line carry the full names.
-                "credits_earned" => "Credits (earned)".to_owned(),
-                "credits_cosmetic" => "Cosmetic Credits".to_owned(),
-                _ => units.iter().find(|unit| unit.id == self.unit_id).map_or_else(|| self.unit_id.clone(), |unit| unit.label.clone()),
-            }
+        let name = match self.currency_code.as_str() {
+            "earned_credit" => "Earned Credits".to_owned(),
+            "cosmetic_credit" => "Cosmetic Credits".to_owned(),
+            code if code.starts_with("barter_") => format!("item {}", self.currency_item_id),
+            code => currencies.iter().find(|currency| currency.code == code).map_or_else(|| code.to_owned(), |currency| currency.label.clone()),
         };
         format!("{} x {}", group(self.price), name)
     }
@@ -272,43 +269,49 @@ pub enum Field {
     PayItem,
 }
 
-/// Which list the unit picker is choosing for.
+/// Which list the currency picker is choosing for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PickerFor {
-    /// The unit a new listing / buy order is priced in (Sell, Orders).
+    /// The currency a new listing / buy order is priced in (Sell, Orders).
     Pay,
     /// The Browse/Mine/Claims/History row filter.
     Filter,
 }
 
-/// Row filter: everything, one category, or one unit.
+/// Row filter: everything, one currency kind, or one currency.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Filter {
     All,
     Category(String),
-    Unit(String),
+    Currency(String),
 }
+
+/// Currency kinds in picker order, with their filter labels.
+const KINDS: [(&str, &str); 5] =
+    [("zeny", "Zeny"), ("item", "Item currencies"), ("barter", "Barter items"), ("earned_credit", "Earned credits"), ("cosmetic_credit", "Cosmetic credits")];
 
 impl Filter {
-    fn label(&self, units: &[Unit]) -> String {
+    fn label(&self, currencies: &[Currency]) -> String {
         match self {
-            Filter::All => "All units".to_owned(),
-            Filter::Category(category) => format!("{}s", Unit::builtin("", "", category, 0).category_label()),
-            Filter::Unit(id) => units.iter().find(|unit| &unit.id == id).map_or_else(|| id.clone(), |unit| unit.label.clone()),
+            Filter::All => "All currencies".to_owned(),
+            Filter::Category(kind) => KINDS.iter().find(|(name, _)| name == kind).map_or_else(|| kind.clone(), |(_, label)| (*label).to_owned()),
+            Filter::Currency(code) => currencies.iter().find(|currency| &currency.code == code).map_or_else(|| code.clone(), |currency| currency.label.clone()),
         }
     }
 
-    fn accepts(&self, row: &Row, units: &[Unit]) -> bool {
+    fn accepts(&self, row: &Row, currencies: &[Currency]) -> bool {
         match self {
             Filter::All => true,
-            Filter::Unit(id) => &row.unit_id == id,
-            Filter::Category(category) => units.iter().find(|unit| unit.id == row.unit_id).is_some_and(|unit| &unit.category == category),
+            Filter::Currency(code) => &row.currency_code == code,
+            Filter::Category(kind) if kind == "barter" => row.currency_code.starts_with("barter_"),
+            Filter::Category(kind) => currencies.iter().find(|currency| currency.code == row.currency_code).is_some_and(|currency| &currency.kind == kind),
         }
     }
 }
 
-/// Honest sorts only: price compares amounts inside one unit, grouped by
-/// unit — never across units, because no exchange rate exists.
+/// Honest sorts only: price compares amounts inside one currency,
+/// grouped by currency — never across currencies, because no exchange
+/// rate exists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sort {
     Server,
@@ -330,8 +333,8 @@ impl Sort {
     fn label(self) -> &'static str {
         match self {
             Sort::Server => "Sort: server order",
-            Sort::PriceLow => "Sort: price low-high (per unit)",
-            Sort::PriceHigh => "Sort: price high-low (per unit)",
+            Sort::PriceLow => "Sort: price low-high (per currency)",
+            Sort::PriceHigh => "Sort: price high-low (per currency)",
             Sort::Name => "Sort: name",
         }
     }
@@ -346,7 +349,7 @@ pub enum Hit {
     Primary,
     Secondary,
     Refresh,
-    UnitPicker,
+    CurrencyPicker,
     FilterPicker,
     SortCycle,
     PickerRow(usize),
@@ -355,6 +358,15 @@ pub enum Hit {
     ScrollUp,
     ScrollDown,
     Window,
+}
+
+/// One currency-picker row and what choosing it does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PickerEntry {
+    Pay(String),
+    All,
+    Category(String),
+    Currency(String),
 }
 
 pub struct Window {
@@ -371,10 +383,15 @@ pub struct Window {
     pub price: String,
     /// Barter only: the item ID the seller/buyer asks to be paid in.
     pub pay_item: String,
-    /// The extensible unit catalogue (built-ins + server `UNIT` lines).
-    pub units: Vec<Unit>,
-    /// Unit chosen for a new listing / buy order.
-    pub pay_unit: String,
+    /// The extensible currency catalogue (built-ins, overridden by
+    /// the server's `currencies` snapshot).
+    pub currencies: Vec<Currency>,
+    /// Currency chosen for a new listing / buy order (a catalogue
+    /// code, or `barter` for the name-an-item pseudo-entry).
+    pub pay_currency: String,
+    /// The server answered a `currencies` snapshot, so non-zeny
+    /// currencies it enabled (and barter) may be sent.
+    pub currencies_loaded: bool,
     filter: Filter,
     sort: Sort,
     picker: Option<PickerFor>,
@@ -397,8 +414,9 @@ impl Default for Window {
             qty: "1".to_owned(),
             price: String::new(),
             pay_item: String::new(),
-            units: builtin_units(),
-            pay_unit: "zeny".to_owned(),
+            currencies: builtin_currencies(),
+            pay_currency: "zeny".to_owned(),
+            currencies_loaded: false,
             filter: Filter::All,
             sort: Sort::Server,
             picker: None,
@@ -421,24 +439,39 @@ impl Window {
         PICKER
     }
 
-    fn unit(&self, id: &str) -> Option<&Unit> {
-        self.units.iter().find(|unit| unit.id == id)
+    fn currency(&self, code: &str) -> Option<&Currency> {
+        self.currencies.iter().find(|currency| currency.code == code)
     }
 
-    fn pay_unit(&self) -> &Unit {
-        // The catalogue always holds zeny; a vanished choice falls back to
-        // it for display, and `payment_tail` still refuses to send anything else.
-        self.unit(&self.pay_unit).unwrap_or(&self.units[0])
+    fn pay_currency(&self) -> &Currency {
+        // The catalogue always holds zeny; a vanished choice falls back
+        // to it for display, and `payment_tail` still refuses to send.
+        self.currency(&self.pay_currency).unwrap_or(&self.currencies[0])
     }
 
-    /// One ZC data line. BEGIN opens the window on that tab with a fresh
-    /// snapshot; UNIT upserts one catalogue unit (the server's word on
-    /// label, category, backing item, balance and acceptance); ROW
-    /// appends; END is a no-op marker. The catalogue survives BEGIN, so
-    /// the server may send UNIT lines once per snapshot or only on change.
+    /// One ZC data line. BEGIN opens the window on that tab with a
+    /// fresh snapshot; ROW appends; END is a no-op marker. The one
+    /// exception is the `currencies` answer: its BEGIN/ROW currency/
+    /// ROW balance/END updates the catalogue and balances in place —
+    /// tab, rows, selection and the open picker all survive it, and
+    /// it never reopens a closed window. The catalogue also survives
+    /// every tab snapshot, so balances stay visible between fetches.
     pub fn apply_line(&mut self, line: &str) {
         let fields: Vec<&str> = line.split('\t').collect();
         match fields.first().copied() {
+            Some("BEGIN") if fields.len() >= 3 && fields[1] == "currencies" => {
+                self.status = fields[2].to_owned();
+                self.currencies_loaded = true;
+                // The snapshot is the whole word: anything it does not
+                // re-enable is not accepted, and balances it does not
+                // restate are unknown again. Barter has no catalogue
+                // row; the answered snapshot itself proves the server
+                // speaks multi-currency, so barter_<item id> is on.
+                for currency in &mut self.currencies {
+                    currency.enabled = currency.code == "barter";
+                    currency.balance = None;
+                }
+            }
             Some("BEGIN") if fields.len() >= 3 => {
                 if let Some(tab) = Tab::from_name(fields[1]) {
                     self.tab = tab;
@@ -451,42 +484,62 @@ impl Window {
                 self.frame.open = true;
                 self.frame.minimized = false;
             }
-            Some("UNIT") if fields.len() >= 5 => {
-                // UNIT id category label item_id [balance|-1] [enabled 0|1]
-                let id = fields[1].trim();
-                if id.is_empty() || id.len() > 48 {
+            // ROW currency <code> <item_id> <label> <enabled>
+            // <tax_percent> <kind> <max_price>
+            Some("ROW") if fields.len() >= 9 && fields[1] == "currency" => {
+                let code = fields[2].trim();
+                if code.is_empty() || code.len() > 32 {
                     return;
                 }
-                let balance = fields.get(5).and_then(|value| value.parse::<i64>().ok()).filter(|value| *value >= 0).map(|value| value as u64);
-                let enabled = fields.get(6).is_none_or(|value| *value != "0");
-                let unit = Unit {
-                    id: id.to_owned(),
-                    category: fields[2].trim().to_owned(),
-                    label: fields[3].chars().take(48).collect(),
-                    item_id: fields[4].parse().unwrap_or(0),
+                let balance = self.currency(code).and_then(|known| known.balance);
+                let currency = Currency {
+                    code: code.to_owned(),
+                    item_id: fields[3].parse().unwrap_or(0),
+                    label: fields[4].chars().take(48).collect(),
+                    enabled: fields[5] != "0",
+                    tax_percent: fields[6].parse().unwrap_or(0),
+                    kind: fields[7].trim().to_owned(),
+                    max_price: fields[8].parse().unwrap_or(0),
                     balance,
-                    enabled,
                 };
-                match self.units.iter_mut().find(|known| known.id == unit.id) {
-                    Some(known) => *known = unit,
-                    None => self.units.push(unit),
+                match self.currencies.iter_mut().find(|known| known.code == currency.code) {
+                    Some(known) => *known = currency,
+                    None => {
+                        // Keep the barter pseudo-entry last.
+                        let at = self.currencies.iter().position(|known| known.code == "barter").unwrap_or(self.currencies.len());
+                        self.currencies.insert(at, currency);
+                    }
+                }
+            }
+            // ROW balance <code> <item_id> <label> <amount> 0 <kind> 0
+            Some("ROW") if fields.len() >= 9 && fields[1] == "balance" => {
+                let code = fields[2].trim();
+                if code.is_empty() || code.len() > 32 {
+                    return;
+                }
+                let amount: u64 = fields[5].parse().unwrap_or(0);
+                match self.currencies.iter_mut().find(|known| known.code == code) {
+                    Some(known) => known.balance = Some(amount),
+                    None => {
+                        let at = self.currencies.iter().position(|known| known.code == "barter").unwrap_or(self.currencies.len());
+                        self.currencies.insert(
+                            at,
+                            Currency {
+                                code: code.to_owned(),
+                                item_id: fields[3].parse().unwrap_or(0),
+                                label: fields[4].chars().take(48).collect(),
+                                kind: fields[7].trim().to_owned(),
+                                balance: Some(amount),
+                                enabled: false,
+                                tax_percent: 0,
+                                max_price: 0,
+                            },
+                        );
+                    }
                 }
             }
             Some("ROW") => {
                 if let Some(row) = Row::parse(&fields) {
-                    // A row priced in a unit the catalogue does not know
-                    // yet still renders honestly: register it as a
-                    // server-offered unit under its own id/pay name.
-                    if self.unit(&row.unit_id).is_none() {
-                        self.units.push(Unit {
-                            id: row.unit_id.clone(),
-                            label: if row.pay_name.is_empty() { row.unit_id.clone() } else { row.pay_name.clone() },
-                            category: if row.pay_item_id > 0 { "barter".to_owned() } else { "valuable".to_owned() },
-                            item_id: row.pay_item_id,
-                            balance: None,
-                            enabled: true,
-                        });
-                    }
                     self.rows.push(row);
                 }
             }
@@ -495,21 +548,21 @@ impl Window {
     }
 
     /// Row indices as shown: filter, then the honest sort. Price sorts
-    /// group by unit (first-seen group order) and compare only inside a
-    /// group; rows without a price sink to their group's end.
+    /// group by currency (first-seen group order) and compare only
+    /// inside a group; rows without a price sink to their group's end.
     fn view(&self) -> Vec<usize> {
-        let mut view: Vec<usize> = (0..self.rows.len()).filter(|&index| self.filter.accepts(&self.rows[index], &self.units)).collect();
+        let mut view: Vec<usize> = (0..self.rows.len()).filter(|&index| self.filter.accepts(&self.rows[index], &self.currencies)).collect();
         match self.sort {
             Sort::Server => {}
             Sort::Name => view.sort_by(|&a, &b| self.rows[a].name.to_lowercase().cmp(&self.rows[b].name.to_lowercase()).then(a.cmp(&b))),
             Sort::PriceLow | Sort::PriceHigh => {
                 let mut groups: Vec<&str> = Vec::new();
                 for &index in &view {
-                    if !groups.contains(&self.rows[index].unit_id.as_str()) {
-                        groups.push(&self.rows[index].unit_id);
+                    if !groups.contains(&self.rows[index].currency_code.as_str()) {
+                        groups.push(&self.rows[index].currency_code);
                     }
                 }
-                let rank = |index: usize| groups.iter().position(|unit| *unit == self.rows[index].unit_id).unwrap_or(usize::MAX);
+                let rank = |index: usize| groups.iter().position(|code| *code == self.rows[index].currency_code).unwrap_or(usize::MAX);
                 view.sort_by(|&a, &b| {
                     rank(a).cmp(&rank(b)).then_with(|| {
                         let (pa, pb) = (self.rows[a].price, self.rows[b].price);
@@ -528,17 +581,17 @@ impl Window {
     }
 
     fn price_field_label(&self) -> String {
-        let unit = self.pay_unit();
-        match unit.id.as_str() {
+        let currency = self.pay_currency();
+        match currency.code.as_str() {
             "zeny" => "Price each (z)".to_owned(),
             "barter" => "Barter qty each".to_owned(),
-            _ => format!("Qty each ({})", unit.label),
+            _ => format!("Qty each ({})", currency.label),
         }
     }
 
     fn fields(&self) -> Vec<(Field, String, [f32; 2], f32)> {
         // (field, label, corner, width); labels sit above the boxes.
-        let barter = self.pay_unit == "barter";
+        let barter = self.pay_currency == "barter";
         match self.tab {
             Tab::Browse => {
                 vec![(Field::Search, "Search name or item ID".to_owned(), [8.0, FIELD_Y], 300.0), (Field::Qty, "Qty".to_owned(), [316.0, FIELD_Y], 64.0)]
@@ -612,15 +665,16 @@ impl Window {
     }
 
     /// Control-row buttons: (hit, corner, width, label). Sell/Orders pick
-    /// the payment unit for what they create; the other tabs filter rows.
+    /// the currency for what they create; the other tabs filter rows.
     /// Sort is everywhere rows are listed.
     fn controls(&self) -> Vec<(Hit, [f32; 2], f32, String)> {
-        let unit = self.pay_unit();
+        let currency = self.pay_currency();
         let picker = match self.tab {
-            Tab::Sell | Tab::Orders => {
-                (Hit::UnitPicker, format!("Paid in: {} [{}]{}", unit.label, unit.category_label(), if unit.enabled { "" } else { " (not enabled yet)" }))
-            }
-            _ => (Hit::FilterPicker, format!("Unit filter: {}", self.filter.label(&self.units))),
+            Tab::Sell | Tab::Orders => (
+                Hit::CurrencyPicker,
+                format!("Paid in: {} [{}]{}", currency.label, currency.kind_label(), if currency.enabled { "" } else { " (not enabled yet)" }),
+            ),
+            _ => (Hit::FilterPicker, format!("Currency filter: {}", self.filter.label(&self.currencies))),
         };
         vec![(picker.0, [8.0, CONTROL_Y], 380.0, picker.1), (Hit::SortCycle, [396.0, CONTROL_Y], 236.0, self.sort.label().to_owned())]
     }
@@ -629,22 +683,45 @@ impl Window {
         ([8.0, LIST_Y + visible as f32 * ROW_H], [WIDTH - 40.0, ROW_H])
     }
 
-    /// Picker entries as (label, action index): for Pay, one per unit;
-    /// for Filter, All + each category present + one per unit.
-    fn picker_entries(&self) -> Vec<String> {
+    /// Picker entries: for Pay, one per currency; for Filter, All +
+    /// each kind present + one per currency + any row currency the
+    /// catalogue does not know (a `barter_<item id>` in the rows).
+    fn picker_entries(&self) -> Vec<PickerEntry> {
         match self.picker {
-            Some(PickerFor::Pay) => self.units.iter().map(Unit::picker_label).collect(),
+            Some(PickerFor::Pay) => self.currencies.iter().map(|currency| PickerEntry::Pay(currency.code.clone())).collect(),
             Some(PickerFor::Filter) => {
-                let mut entries = vec!["All units".to_owned()];
-                for category in ["currency", "episode", "valuable", "barter", "earned", "cosmetic"] {
-                    if self.units.iter().any(|unit| unit.category == category) {
-                        entries.push(format!("All {}s", Unit::builtin("", "", category, 0).category_label()));
+                let mut entries = vec![PickerEntry::All];
+                for (kind, _) in KINDS {
+                    let present = self.currencies.iter().any(|currency| currency.kind == kind)
+                        || (kind == "barter" && self.rows.iter().any(|row| row.currency_code.starts_with("barter_")));
+                    if present {
+                        entries.push(PickerEntry::Category(kind.to_owned()));
                     }
                 }
-                entries.extend(self.units.iter().map(Unit::picker_label));
+                entries.extend(self.currencies.iter().map(|currency| PickerEntry::Currency(currency.code.clone())));
+                for row in &self.rows {
+                    if self.currency(&row.currency_code).is_none() && !entries.contains(&PickerEntry::Currency(row.currency_code.clone())) {
+                        entries.push(PickerEntry::Currency(row.currency_code.clone()));
+                    }
+                }
                 entries
             }
             None => Vec::new(),
+        }
+    }
+
+    fn picker_entry_label(&self, entry: &PickerEntry) -> String {
+        match entry {
+            PickerEntry::Pay(code) | PickerEntry::Currency(code) => match self.currency(code) {
+                Some(currency) => currency.picker_label(),
+                None if code.starts_with("barter_") => format!("[Barter item] item {}", &code["barter_".len()..]),
+                None => code.clone(),
+            },
+            PickerEntry::All => "All currencies".to_owned(),
+            PickerEntry::Category(kind) => {
+                let label = KINDS.iter().find(|(name, _)| name == kind).map_or(kind.as_str(), |(_, label)| *label);
+                format!("All {label}")
+            }
         }
     }
 
@@ -734,31 +811,53 @@ impl Window {
         self.selected.and_then(|index| self.rows.get(index))
     }
 
-    /// The v2 payment tail for a create intent, or a local refusal.
-    /// Zeny keeps the exact v1 intent (empty tail). Any other unit is
-    /// only sent once the server advertised it with a UNIT line — never
-    /// silently priced in zeny instead.
-    fn payment_tail(&mut self) -> Option<String> {
-        let unit = self.pay_unit().clone();
-        if unit.id == "zeny" {
+    /// The currency tail for a create intent, or a local refusal.
+    /// Zeny keeps the exact v1 intent (empty tail; absent code
+    /// defaults to zeny server-side). Any other currency appends one
+    /// trailing `currency_code` — `barter_<item id>` for barter — and
+    /// is only sent once the server's `currencies` snapshot enabled
+    /// it: never silently priced in zeny instead.
+    fn payment_tail(&mut self, price: u64) -> Option<String> {
+        let Some(currency) = self.currency(&self.pay_currency).cloned() else {
+            self.status = "That currency is no longer in the catalogue, so nothing was sent. Pick another currency.".to_owned();
+            return None;
+        };
+        if currency.code == "zeny" {
+            if self.currencies_loaded && !currency.enabled {
+                self.status = "Zeny pricing is disabled by the server right now, so nothing was sent.".to_owned();
+                return None;
+            }
+            if currency.max_price > 0 && price > currency.max_price {
+                self.status = format!("Price is over the {} maximum of {} each.", currency.label, group(currency.max_price));
+                return None;
+            }
             return Some(String::new());
         }
-        if !unit.enabled {
-            self.status = format!("{} is not enabled by the server yet, so nothing was sent. Pick Zeny or wait for the server to enable it.", unit.label);
+        if !self.currencies_loaded || !currency.enabled {
+            self.status = format!(
+                "{} is not enabled by the server yet, so nothing was sent. Open the currency picker to load the catalogue, or pick Zeny.",
+                currency.label
+            );
             return None;
         }
-        let pay_item = if unit.id == "barter" {
-            match self.number(Field::PayItem) {
-                Some(item) => item,
+        if currency.max_price > 0 && price > currency.max_price {
+            self.status = format!("Price is over the {} maximum of {} each.", currency.label, group(currency.max_price));
+            return None;
+        }
+        if currency.code == "barter" {
+            return match self.number(Field::PayItem) {
+                Some(item) => Some(format!("\tbarter_{item}")),
                 None => {
                     self.status = "Barter needs the item ID you want to be paid in.".to_owned();
-                    return None;
+                    None
                 }
-            }
-        } else {
-            u64::from(unit.item_id)
-        };
-        Some(format!("\t{}\t{pay_item}", unit.id))
+            };
+        }
+        if currency.code.len() > 32 || !currency.code.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+            self.status = format!("{} has a currency code the server would refuse, so nothing was sent.", currency.label);
+            return None;
+        }
+        Some(format!("\t{}", currency.code))
     }
 
     /// The primary button's intent, or a local status refusal. Local
@@ -778,7 +877,7 @@ impl Window {
             },
             Tab::Sell => match (self.selected_row().map(|row| (row.id, row.kind.clone())), self.number(Field::Qty), self.number(Field::Price)) {
                 (Some((id, kind)), Some(qty), Some(price)) if kind == "inv" => {
-                    let tail = self.payment_tail()?;
+                    let tail = self.payment_tail(price)?;
                     Some(format!("list\t{id}\t{qty}\t{price}{tail}"))
                 }
                 (None, _, _) => {
@@ -802,7 +901,7 @@ impl Window {
                 },
                 _ => match (self.number(Field::Item), self.number(Field::Qty), self.number(Field::Price)) {
                     (Some(item), Some(qty), Some(price)) => {
-                        let tail = self.payment_tail()?;
+                        let tail = self.payment_tail(price)?;
                         Some(format!("order_create\t{item}\t{qty}\t{price}{tail}"))
                     }
                     _ => {
@@ -845,45 +944,49 @@ impl Window {
     }
 
     fn pick(&mut self, visible: usize) {
-        let index = self.picker_scroll + visible;
-        match self.picker {
-            Some(PickerFor::Pay) => {
-                if let Some(unit) = self.units.get(index).cloned() {
-                    self.pay_unit = unit.id.clone();
-                    self.status = if unit.id == "zeny" {
-                        "Priced in zeny.".to_owned()
-                    } else if !unit.enabled {
-                        format!("{} selected. The server has not enabled it yet, so listings in it cannot be sent.", unit.label)
-                    } else if unit.category == "cosmetic" {
-                        "Cosmetic Credits price cosmetics only; the server validates the item. They never convert to zeny or earned credits.".to_owned()
-                    } else if unit.category == "earned" {
-                        "Credits are earned by playing and are not bought. They never convert to zeny or cosmetic credits.".to_owned()
-                    } else if unit.id == "barter" {
-                        "Barter: name the item ID you want to be paid in, and how many per unit.".to_owned()
-                    } else {
-                        format!("Priced in {}. No conversion to other units exists.", unit.label)
-                    };
-                }
-            }
-            Some(PickerFor::Filter) => {
-                let categories: Vec<&str> = ["currency", "episode", "valuable", "barter", "earned", "cosmetic"]
-                    .into_iter()
-                    .filter(|category| self.units.iter().any(|unit| unit.category == *category))
-                    .collect();
-                self.filter = if index == 0 {
-                    Filter::All
-                } else if index <= categories.len() {
-                    Filter::Category(categories[index - 1].to_owned())
+        let Some(entry) = self.picker_entries().get(self.picker_scroll + visible).cloned() else { return };
+        match entry {
+            PickerEntry::Pay(code) => {
+                let Some(currency) = self.currency(&code).cloned() else { return };
+                self.pay_currency = currency.code.clone();
+                self.status = if currency.code == "zeny" {
+                    format!("Priced in zeny. Sale tax {}%.", currency.tax_percent)
+                } else if !currency.enabled {
+                    format!("{} selected. The server has not enabled it yet, so listings in it cannot be sent.", currency.label)
+                } else if currency.kind == "cosmetic_credit" {
+                    "Cosmetic Credits price costume items only, at 0% tax; the server validates the item. They never convert to zeny or earned credits."
+                        .to_owned()
+                } else if currency.kind == "earned_credit" {
+                    format!(
+                        "Earned Credits come from playing and are not bought. Sale tax {}%. They never convert to zeny or cosmetic credits.",
+                        currency.tax_percent
+                    )
+                } else if currency.code == "barter" {
+                    "Barter: name the item ID you want to be paid in, and how many per unit. Sale tax 5%.".to_owned()
                 } else {
-                    match self.units.get(index - 1 - categories.len()) {
-                        Some(unit) => Filter::Unit(unit.id.clone()),
-                        None => return,
-                    }
+                    format!(
+                        "Priced in {}. Sale tax {}%, max {} each. No conversion to other currencies exists.",
+                        currency.label,
+                        currency.tax_percent,
+                        group(currency.max_price)
+                    )
                 };
+            }
+            PickerEntry::All => {
+                self.filter = Filter::All;
                 self.scroll = 0;
                 self.selected = None;
             }
-            None => return,
+            PickerEntry::Category(kind) => {
+                self.filter = Filter::Category(kind);
+                self.scroll = 0;
+                self.selected = None;
+            }
+            PickerEntry::Currency(code) => {
+                self.filter = Filter::Currency(code);
+                self.scroll = 0;
+                self.selected = None;
+            }
         }
         self.picker = None;
         self.focus = None;
@@ -913,12 +1016,15 @@ impl Window {
                 self.picker = None;
                 None
             }
-            Hit::UnitPicker | Hit::FilterPicker => {
-                let want = if hit == Hit::UnitPicker { PickerFor::Pay } else { PickerFor::Filter };
-                self.picker = if self.picker == Some(want) { None } else { Some(want) };
+            Hit::CurrencyPicker | Hit::FilterPicker => {
+                let want = if hit == Hit::CurrencyPicker { PickerFor::Pay } else { PickerFor::Filter };
+                let opening = self.picker != Some(want);
+                self.picker = if opening { Some(want) } else { None };
                 self.picker_scroll = 0;
                 self.focus = None;
-                None
+                // Refresh the catalogue + balances under the open
+                // picker; its snapshot preserves tab, rows and picker.
+                if opening { Some("currencies".to_owned()) } else { None }
             }
             Hit::PickerRow(visible) => {
                 self.pick(visible);
@@ -1035,19 +1141,20 @@ impl Window {
     }
 
     /// The balances line: earned and cosmetic credits stay visibly
-    /// separate, Blessings and the chosen unit beside them. Unknown is
-    /// "—" (the server has not sent it), never a guessed zero.
+    /// separate, Blacksmith Blessing and the chosen currency beside
+    /// them. Unknown is "—" (the server has not sent it), never a
+    /// guessed zero. Opening the picker refreshes these.
     fn balances_line(&self) -> String {
-        let show = |id: &str| match self.unit(id) {
-            Some(unit) => format!("{}: {}", unit.label, unit.balance.map_or_else(|| "—".to_owned(), group)),
+        let show = |code: &str| match self.currency(code) {
+            Some(currency) => format!("{}: {}", currency.label, currency.balance.map_or_else(|| "—".to_owned(), group)),
             None => String::new(),
         };
-        let mut parts = vec![show("credits_earned"), show("credits_cosmetic"), show("blessings")];
-        if !["zeny", "credits_earned", "credits_cosmetic", "blessings", "barter"].contains(&self.pay_unit.as_str()) {
-            parts.push(show(&self.pay_unit));
+        let mut parts = vec![show("earned_credit"), show("cosmetic_credit"), show("blacksmith_blessing")];
+        if !["zeny", "earned_credit", "cosmetic_credit", "blacksmith_blessing", "barter"].contains(&self.pay_currency.as_str()) {
+            parts.push(show(&self.pay_currency));
         }
         parts.retain(|part| !part.is_empty());
-        format!("{}   (units never convert)", parts.join("   "))
+        format!("{}   (currencies never convert)", parts.join("   "))
     }
 
     /// Tabs, buttons, fields and picker rows on screen, for the test driver.
@@ -1082,11 +1189,15 @@ impl Window {
         }
         for (hit, corner, width, _) in self.controls() {
             let name = match hit {
-                Hit::UnitPicker => "ah_unit_picker",
+                Hit::CurrencyPicker => "ah_currency_picker",
                 Hit::FilterPicker => "ah_filter_picker",
                 _ => "ah_sort",
             };
             boxes.push((name.to_owned(), place(corner, [width, CONTROL_H])));
+            if hit == Hit::CurrencyPicker {
+                // Older test-driver scenarios click the unit picker.
+                boxes.push(("ah_unit_picker".to_owned(), place(corner, [width, CONTROL_H])));
+            }
         }
         if self.picker.is_some() {
             for visible in 0..PICKER_VISIBLE.min(self.picker_entries().len().saturating_sub(self.picker_scroll)) {
@@ -1153,21 +1264,21 @@ impl Window {
             let look = usize::from(contains(at(corner), [width, 20.0], pointer));
             chrome.draw_text_button(layer, font, at(corner), width, label, look);
         }
-        // Unit picker / filter and the honest sort, on their own row.
+        // Currency picker / filter and the honest sort, on their own row.
         for (_, corner, width, label) in self.controls() {
             let look = usize::from(contains(at(corner), [width, CONTROL_H], pointer));
             chrome.draw_text_button(layer, font, at(corner), width, &Self::truncate(font, &label, width - 16.0), look);
         }
 
-        // Column headers. The price column names its unit per row.
-        let headers: [(&str, f32); 4] = [("Item", 8.0), ("Qty", 300.0), ("Price each (in its unit)", 356.0), ("Seller / note", 512.0)];
+        // Column headers. The price column names its currency per row.
+        let headers: [(&str, f32); 4] = [("Item", 8.0), ("Qty", 300.0), ("Price each (in its currency)", 356.0), ("Seller / note", 512.0)];
         for (label, x) in headers {
             layer.texts.push((label.to_owned(), at([x, LIST_Y - 16.0]), MUTED));
         }
         let view = self.view();
         if view.is_empty() {
             let note =
-                if self.rows.is_empty() { "Nothing here yet.".to_owned() } else { format!("Nothing priced in {} here.", self.filter.label(&self.units)) };
+                if self.rows.is_empty() { "Nothing here yet.".to_owned() } else { format!("Nothing priced in {} here.", self.filter.label(&self.currencies)) };
             layer.texts.push((note, at([8.0, LIST_Y + 2.0]), MUTED));
         }
         for visible in 0..VISIBLE {
@@ -1186,7 +1297,7 @@ impl Window {
             };
             layer.texts.push((Self::truncate(font, &name, 284.0), at([8.0, y]), TEXT));
             layer.texts.push((group(row.amount), at([300.0, y]), TEXT));
-            let price = row.price_label(&self.units);
+            let price = row.price_label(&self.currencies);
             if !price.is_empty() {
                 layer.texts.push((Self::truncate(font, &price, 148.0), at([356.0, y]), TEXT));
             }
@@ -1200,17 +1311,17 @@ impl Window {
         let balances_y = LIST_Y + VISIBLE as f32 * ROW_H + 6.0;
         layer.texts.push((Self::truncate(font, &self.balances_line(), WIDTH - 16.0), at([8.0, balances_y]), MUTED));
 
-        // The unit picker overlay: opaque backing (chrome.border is near
+        // The currency picker overlay: opaque backing (chrome.border is near
         // opaque), category + availability per entry, over the list.
         if self.picker.is_some() {
             let [picker_x, picker_y, picker_w, picker_h] = Self::picker_box();
             layer.sprites.push((&chrome.border, at([picker_x, picker_y]), [picker_w, picker_h]));
             let title = match self.picker {
-                Some(PickerFor::Pay) => "Price in which unit? (no conversion between units)",
+                Some(PickerFor::Pay) => "Price in which currency? (no conversion)",
                 _ => "Show rows priced in...",
             };
             layer.texts.push((title.to_owned(), at([picker_x + 6.0, picker_y + 3.0]), TEXT));
-            let entries = self.picker_entries();
+            let entries: Vec<String> = self.picker_entries().iter().map(|entry| self.picker_entry_label(entry)).collect();
             for visible in 0..PICKER_VISIBLE {
                 let Some(entry) = entries.get(self.picker_scroll + visible) else { break };
                 let (corner, size) = Self::picker_row_box(visible);
@@ -1257,8 +1368,8 @@ mod tests {
         assert_eq!(window.tab, Tab::Browse);
         assert_eq!(window.rows.len(), 2);
         assert_eq!(window.rows[0].name, "Jellopy");
-        assert_eq!(window.rows[0].unit_id, "zeny", "v1 rows without a unit tail are zeny");
-        assert_eq!(window.rows[0].price_label(&window.units), "500z");
+        assert_eq!(window.rows[0].currency_code, "zeny", "v1 rows without a currency tail are zeny");
+        assert_eq!(window.rows[0].price_label(&window.currencies), "500z");
         assert_eq!(window.status, "Cheapest first.");
     }
 
@@ -1306,106 +1417,169 @@ mod tests {
         assert_eq!(window.click(Hit::Secondary).as_deref(), Some("order_cancel\t6"));
     }
 
-    #[test]
-    fn unit_lines_enable_balance_and_extend_the_catalogue() {
-        let mut window = window_with(&[
-            "BEGIN\tsell\tok",
-            "UNIT\tmora_coin\tepisode\tMora Coin\t6380\t42\t1",
-            "UNIT\tcredits_earned\tearned\tCredits (earned in game)\t0\t1200\t1",
-            "UNIT\tcredits_cosmetic\tcosmetic\tCosmetic Credits\t0\t7\t1",
-            "UNIT\tnew_episode_token\tepisode\tNew Episode Token\t1000999\t3\t1",
-            "ROW\tinv\t5\t909\tJellopy\t10\t0\t\t0",
-            "END",
-        ]);
-        let mora = window.unit("mora_coin").unwrap();
-        assert!(mora.enabled);
-        assert_eq!(mora.balance, Some(42));
-        assert!(window.unit("new_episode_token").is_some(), "server can extend the catalogue without a client patch");
-        assert!(window.balances_line().contains("Credits (earned in game): 1,200"));
-        assert!(window.balances_line().contains("Cosmetic Credits: 7"));
-        assert!(window.balances_line().contains("Blessings: —"), "unknown balance is never a guessed zero");
+    /// The exact `currencies` answer shape the deployed server sends
+    /// (S_WCurrencies): BEGIN currencies, then per catalogue row a
+    /// ROW currency and a ROW balance.
+    const CURRENCIES: [&str; 12] = [
+        "BEGIN\tcurrencies\tCurrencies you can price in.",
+        "ROW\tcurrency\tzeny\t0\tZeny\t1\t5\tzeny\t500000000",
+        "ROW\tbalance\tzeny\t0\tZeny\t123456\t0\tzeny\t0",
+        "ROW\tcurrency\tblacksmith_blessing\t6635\tBlacksmith Blessing\t1\t5\titem\t10000",
+        "ROW\tbalance\tblacksmith_blessing\t6635\tBlacksmith Blessing\t9\t0\titem\t0",
+        "ROW\tcurrency\tmora_coin\t6380\tMora Coin\t1\t5\titem\t100000",
+        "ROW\tbalance\tmora_coin\t6380\tMora Coin\t42\t0\titem\t0",
+        "ROW\tcurrency\tearned_credit\t0\tEarned Credits\t1\t5\tearned_credit\t1000000",
+        "ROW\tbalance\tearned_credit\t0\tEarned Credits\t1200\t0\tearned_credit\t0",
+        "ROW\tcurrency\tcosmetic_credit\t0\tCosmetic Credits\t1\t0\tcosmetic_credit\t1000000",
+        "ROW\tbalance\tcosmetic_credit\t0\tCosmetic Credits\t7\t0\tcosmetic_credit\t0",
+        "END",
+    ];
 
-        // Pricing in an enabled episode unit sends the v2 tail.
-        window.pay_unit = "mora_coin".to_owned();
-        window.click(Hit::Row(0));
-        window.price = "3".to_owned();
-        assert_eq!(window.click(Hit::Primary).as_deref(), Some("list\t5\t10\t3\tmora_coin\t6380"));
+    fn window_with_currencies(lines: &[&str]) -> Window {
+        let mut window = window_with(lines);
+        for line in CURRENCIES {
+            window.apply_line(line);
+        }
+        window
     }
 
     #[test]
-    fn unenabled_units_are_shown_but_never_sent_or_converted() {
+    fn currencies_snapshot_enables_balances_and_extends_the_catalogue() {
         let mut window = window_with(&["BEGIN\tsell\tok", "ROW\tinv\t5\t909\tJellopy\t10\t0\t\t0", "END"]);
-        for unit in ["blessings", "credits_earned", "credits_cosmetic", "barter", "gray_shard"] {
-            window.pay_unit = unit.to_owned();
+        // Opening the picker asks for the snapshot and stays open.
+        assert_eq!(window.click(Hit::CurrencyPicker).as_deref(), Some("currencies"));
+        assert_eq!(window.picker, Some(PickerFor::Pay));
+        for line in CURRENCIES {
+            window.apply_line(line);
+        }
+        // A catalogue row the client did not ship with.
+        window.apply_line("ROW\tcurrency\tnew_episode_token\t1000999\tNew Episode Token\t1\t5\titem\t100000");
+        window.apply_line("ROW\tbalance\tnew_episode_token\t1000999\tNew Episode Token\t3\t0\titem\t0");
+        assert!(window.currencies_loaded);
+        assert_eq!(window.tab, Tab::Sell, "currencies snapshot keeps the tab");
+        assert_eq!(window.rows.len(), 1, "currencies snapshot keeps the rows");
+        assert_eq!(window.picker, Some(PickerFor::Pay), "currencies snapshot keeps the picker open");
+        let mora = window.currency("mora_coin").unwrap();
+        assert!(mora.enabled);
+        assert_eq!(mora.balance, Some(42));
+        assert_eq!(mora.tax_percent, 5);
+        assert_eq!(mora.max_price, 100000);
+        assert!(window.currency("new_episode_token").is_some(), "server can extend the catalogue without a client patch");
+        assert!(window.currency("barter").unwrap().enabled, "answered snapshot enables barter_<item id>");
+        assert!(!window.currency("gray_shard").unwrap().enabled, "not re-enabled by the snapshot = not accepted");
+        assert!(window.balances_line().contains("Earned Credits: 1,200"));
+        assert!(window.balances_line().contains("Cosmetic Credits: 7"));
+        assert!(window.balances_line().contains("Blacksmith Blessing: 9"));
+
+        // Pricing in an enabled item currency appends only its code.
+        window.picker = None;
+        window.pay_currency = "mora_coin".to_owned();
+        window.click(Hit::Row(0));
+        window.price = "3".to_owned();
+        assert_eq!(window.click(Hit::Primary).as_deref(), Some("list\t5\t10\t3\tmora_coin"));
+    }
+
+    #[test]
+    fn unenabled_currencies_are_shown_but_never_sent_or_converted() {
+        let mut window = window_with(&["BEGIN\tsell\tok", "ROW\tinv\t5\t909\tJellopy\t10\t0\t\t0", "END"]);
+        assert!(window.balances_line().contains("Earned Credits: —"), "unknown balance is never a guessed zero");
+        for code in ["blacksmith_blessing", "earned_credit", "cosmetic_credit", "barter", "gray_shard"] {
+            window.pay_currency = code.to_owned();
             window.click(Hit::Row(0));
             window.price = "2".to_owned();
             window.pay_item = "909".to_owned();
-            assert_eq!(window.click(Hit::Primary), None, "{unit} must not be sent before the server enables it");
+            assert_eq!(window.click(Hit::Primary), None, "{code} must not be sent before the server enables it");
             assert!(window.status.contains("not enabled by the server yet"), "{}", window.status);
         }
+        // A currency the snapshot disables stays refused afterwards.
+        let mut window = window_with_currencies(&["BEGIN\tsell\tok", "ROW\tinv\t5\t909\tJellopy\t10\t0\t\t0", "END"]);
+        window.apply_line("ROW\tcurrency\tmora_coin\t6380\tMora Coin\t0\t5\titem\t100000");
+        window.pay_currency = "mora_coin".to_owned();
+        window.click(Hit::Row(0));
+        window.price = "2".to_owned();
+        assert_eq!(window.click(Hit::Primary), None);
+        assert!(window.status.contains("not enabled by the server yet"), "{}", window.status);
     }
 
     #[test]
-    fn barter_and_blessings_intents_when_enabled() {
-        let mut window = window_with(&[
-            "BEGIN\torders\tok",
-            "UNIT\tbarter\tbarter\tBarter (name an item)\t0\t-1\t1",
-            "UNIT\tblessings\tvaluable\tBlessings\t6635\t9\t1",
-            "END",
-        ]);
-        window.pay_unit = "barter".to_owned();
+    fn barter_blessing_and_credit_intents_when_enabled() {
+        let mut window = window_with_currencies(&["BEGIN\torders\tok", "END"]);
+        window.pay_currency = "barter".to_owned();
         window.item = "4001".to_owned();
         window.qty = "1".to_owned();
         window.price = "2".to_owned();
         assert_eq!(window.click(Hit::Primary), None, "barter without a pay item is refused locally");
         window.pay_item = "12103".to_owned();
-        assert_eq!(window.click(Hit::Primary).as_deref(), Some("order_create\t4001\t1\t2\tbarter\t12103"));
+        assert_eq!(window.click(Hit::Primary).as_deref(), Some("order_create\t4001\t1\t2\tbarter_12103"));
 
-        window.pay_unit = "blessings".to_owned();
+        window.pay_currency = "blacksmith_blessing".to_owned();
         window.price = "4".to_owned();
-        assert_eq!(window.click(Hit::Primary).as_deref(), Some("order_create\t4001\t1\t4\tblessings\t6635"));
+        assert_eq!(window.click(Hit::Primary).as_deref(), Some("order_create\t4001\t1\t4\tblacksmith_blessing"));
+        // Over the server max price for Blessings: refused locally.
+        window.price = "10001".to_owned();
+        assert_eq!(window.click(Hit::Primary), None);
+        assert!(window.status.contains("maximum"), "{}", window.status);
+
+        window.pay_currency = "earned_credit".to_owned();
+        window.price = "50".to_owned();
+        assert_eq!(window.click(Hit::Primary).as_deref(), Some("order_create\t4001\t1\t50\tearned_credit"));
+        window.pay_currency = "cosmetic_credit".to_owned();
+        assert_eq!(window.click(Hit::Primary).as_deref(), Some("order_create\t4001\t1\t50\tcosmetic_credit"));
     }
 
     #[test]
-    fn rows_name_their_unit_and_filter_and_sort_stay_honest() {
+    fn rows_name_their_currency_and_filter_and_sort_stay_honest() {
         let mut window = window_with(&[
-            "BEGIN\tbrowse\tok",
-            "ROW\tlisting\t1\t909\tJellopy\t10\t500\tA\t0\tzeny\t0\t",
-            "ROW\tlisting\t2\t909\tJellopy\t10\t3\tB\t0\tmora_coin\t6380\tMora Coin",
-            "ROW\tlisting\t3\t909\tJellopy\t10\t100\tC\t0\tzeny\t0\t",
-            "ROW\tlisting\t4\t909\tJellopy\t10\t1\tD\t0\tmora_coin\t6380\tMora Coin",
-            "ROW\tlisting\t5\t909\tJellopy\t10\t2\tE\t0\tblessings\t6635\tBlessings",
+            "BEGIN\tbrowse\tGrouped by currency, cheapest first.",
+            "ROW\tlisting\t1\t909\tJellopy\t10\t500\tA\t0\tzeny\t0",
+            "ROW\tlisting\t2\t909\tJellopy\t10\t3\tB\t0\tmora_coin\t6380",
+            "ROW\tlisting\t3\t909\tJellopy\t10\t100\tC\t0\tzeny\t0",
+            "ROW\tlisting\t4\t909\tJellopy\t10\t1\tD\t0\tmora_coin\t6380",
+            "ROW\tlisting\t5\t909\tJellopy\t10\t2\tE\t0\tblacksmith_blessing\t6635",
+            "ROW\tlisting\t6\t909\tJellopy\t10\t2\tF\t0\tbarter_12103\t12103",
+            "ROW\tclaim_currency\t7\t6635\tBlacksmith Blessing\t1\t9\tSale\t0\tblacksmith_blessing\t6635",
             "END",
         ]);
-        assert_eq!(window.rows[1].price_label(&window.units), "3 x Mora Coin");
-        assert_eq!(window.rows[4].price_label(&window.units), "2 x Blessings");
+        assert_eq!(window.rows[1].price_label(&window.currencies), "3 x Mora Coin");
+        assert_eq!(window.rows[4].price_label(&window.currencies), "2 x Blacksmith Blessing");
+        assert_eq!(window.rows[5].price_label(&window.currencies), "2 x item 12103");
 
-        // Price sort groups by unit; 1 Mora Coin never outranks 100z.
+        // Price sort groups by currency; 1 Mora Coin never outranks 100z.
         window.sort = Sort::PriceLow;
         let ids: Vec<u64> = window.view().iter().map(|&index| window.rows[index].id).collect();
-        assert_eq!(ids, vec![3, 1, 4, 2, 5]);
+        assert_eq!(ids, vec![3, 1, 4, 2, 5, 7, 6]);
 
-        window.filter = Filter::Category("episode".to_owned());
+        window.filter = Filter::Category("item".to_owned());
         let ids: Vec<u64> = window.view().iter().map(|&index| window.rows[index].id).collect();
-        assert_eq!(ids, vec![4, 2]);
-        window.filter = Filter::Unit("blessings".to_owned());
+        assert_eq!(ids, vec![4, 2, 5, 7]);
+        window.filter = Filter::Category("barter".to_owned());
         assert_eq!(window.view().len(), 1);
+        window.filter = Filter::Currency("barter_12103".to_owned());
+        assert_eq!(window.view().len(), 1);
+        window.filter = Filter::Currency("blacksmith_blessing".to_owned());
+        assert_eq!(window.view().len(), 2);
     }
 
     #[test]
-    fn picker_chooses_pay_unit_and_filter() {
-        let mut window = window_with(&["BEGIN\tsell\tok", "END"]);
-        window.click(Hit::UnitPicker);
+    fn picker_chooses_pay_currency_and_filter() {
+        let mut window = window_with_currencies(&["BEGIN\tsell\tok", "END"]);
+        assert_eq!(window.click(Hit::CurrencyPicker).as_deref(), Some("currencies"), "opening the picker refreshes the catalogue");
         assert_eq!(window.picker, Some(PickerFor::Pay));
-        let blessings = window.units.iter().position(|unit| unit.id == "blessings").unwrap();
-        window.click(Hit::PickerRow(blessings));
-        assert_eq!(window.pay_unit, "blessings");
-        assert!(window.status.contains("not enabled"));
+        let blessing = window.currencies.iter().position(|currency| currency.code == "blacksmith_blessing").unwrap();
+        window.click(Hit::PickerRow(blessing));
+        assert_eq!(window.pay_currency, "blacksmith_blessing");
+        assert!(window.status.contains("Sale tax 5%"), "{}", window.status);
 
         window.click(Hit::Tab(0));
+        assert_eq!(window.click(Hit::FilterPicker).as_deref(), Some("currencies"));
+        // Entries: All, then kinds present (zeny, item, barter,
+        // earned, cosmetic), then one per currency.
+        window.click(Hit::PickerRow(2));
+        assert_eq!(window.filter, Filter::Category("item".to_owned()));
+        // Closing the picker sends nothing.
         window.click(Hit::FilterPicker);
-        window.click(Hit::PickerRow(2)); // All + currency, then episode
-        assert_eq!(window.filter, Filter::Category("episode".to_owned()));
+        assert_eq!(window.click(Hit::FilterPicker), None);
+        assert_eq!(window.picker, None);
     }
 
     #[test]

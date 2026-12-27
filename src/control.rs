@@ -2329,10 +2329,18 @@ fn game_state(app: &App, game: &Game) -> Value {
             })
         })
         .into();
-    // The Friheim Auction House window: tab, status and row count.
+    // The Friheim Auction House window: tab, status, rows and the
+    // currency catalogue state (pay_unit/enabled_units are the old
+    // names, kept for existing scenarios).
     state["auction_house"] = if game.auction.frame.open {
-        json!({"tab": format!("{:?}", game.auction.tab), "status": game.auction.status, "rows": game.auction.rows.len(), "pay_unit": game.auction.pay_unit, "enabled_units": game.auction.units.iter().filter(|unit| unit.enabled).map(|unit| unit.id.clone()).collect::<Vec<_>>(),
-               "row_names": game.auction.rows.iter().map(|row| row.name.clone()).collect::<Vec<_>>()})
+        json!({"tab": format!("{:?}", game.auction.tab), "status": game.auction.status, "rows": game.auction.rows.len(),
+               "pay_currency": game.auction.pay_currency, "pay_unit": game.auction.pay_currency,
+               "currencies_loaded": game.auction.currencies_loaded,
+               "enabled_currencies": game.auction.currencies.iter().filter(|currency| currency.enabled).map(|currency| currency.code.clone()).collect::<Vec<_>>(),
+               "enabled_units": game.auction.currencies.iter().filter(|currency| currency.enabled).map(|currency| currency.code.clone()).collect::<Vec<_>>(),
+               "balances": game.auction.currencies.iter().filter_map(|currency| currency.balance.map(|balance| (currency.code.clone(), balance))).collect::<std::collections::BTreeMap<_, _>>(),
+               "row_names": game.auction.rows.iter().map(|row| row.name.clone()).collect::<Vec<_>>(),
+               "row_currencies": game.auction.rows.iter().map(|row| row.currency_code.clone()).collect::<Vec<_>>()})
     } else {
         json!(null)
     };
