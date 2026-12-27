@@ -2331,7 +2331,7 @@ fn game_state(app: &App, game: &Game) -> Value {
         .into();
     // The Friheim Auction House window: tab, status and row count.
     state["auction_house"] = if game.auction.frame.open {
-        json!({"tab": format!("{:?}", game.auction.tab), "status": game.auction.status, "rows": game.auction.rows.len(),
+        json!({"tab": format!("{:?}", game.auction.tab), "status": game.auction.status, "rows": game.auction.rows.len(), "pay_unit": game.auction.pay_unit, "enabled_units": game.auction.units.iter().filter(|unit| unit.enabled).map(|unit| unit.id.clone()).collect::<Vec<_>>(),
                "row_names": game.auction.rows.iter().map(|row| row.name.clone()).collect::<Vec<_>>()})
     } else {
         json!(null)
