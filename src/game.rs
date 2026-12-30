@@ -4221,7 +4221,7 @@ impl Game {
             own(&mut self.minimap_window.frame, minimap_window::HEIGHT),
             own(&mut self.say.frame, say).shown(said),
             own(&mut self.achievement_window.frame, achievement::HEIGHT),
-            title(&mut self.auction.frame, auction::HEIGHT, Top::Esc(AuctionHouse)),
+            title(&mut self.auction.frame, auction::height(), Top::Esc(AuctionHouse)),
             own(&mut self.memorial.frame, memorial),
             own(&mut self.deal_frame, shop::DEAL_SIZE[1]),
             title(&mut self.queue_window.frame, battle_queue::HEIGHT, Top::Esc(BattleQueue)),
@@ -4932,10 +4932,7 @@ impl Game {
             ChatSettings => self.chat.settings = None,
             PartyBooking => self.booking = None,
             BattleQueue => self.queue_window.frame.open = false,
-            AuctionHouse => {
-                self.auction.frame.open = false;
-                self.auction.focus = None;
-            }
+            AuctionHouse => self.auction.close(),
             Memorial => {
                 self.memorial.frame.open = false;
                 self.memorial_asked = false;

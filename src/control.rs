@@ -2339,6 +2339,9 @@ fn game_state(app: &App, game: &Game) -> Value {
                "enabled_currencies": game.auction.currencies.iter().filter(|currency| currency.enabled).map(|currency| currency.code.clone()).collect::<Vec<_>>(),
                "enabled_units": game.auction.currencies.iter().filter(|currency| currency.enabled).map(|currency| currency.code.clone()).collect::<Vec<_>>(),
                "balances": game.auction.currencies.iter().filter_map(|currency| currency.balance.map(|balance| (currency.code.clone(), balance))).collect::<std::collections::BTreeMap<_, _>>(),
+               "category": game.auction.category, "phase": format!("{:?}", game.auction.phase),
+               "capabilities": game.auction.capabilities, "claims_badge": game.auction.claims_badge,
+               "detail_lines": game.auction.detail_panel_lines(),
                "row_names": game.auction.rows.iter().map(|row| row.name.clone()).collect::<Vec<_>>(),
                "row_currencies": game.auction.rows.iter().map(|row| row.currency_code.clone()).collect::<Vec<_>>()})
     } else {

@@ -4845,7 +4845,9 @@ impl App {
                         let _ = game.session.auction_intent(&intent);
                     }
                 }
-                Key::Named(NamedKey::Escape) => game.auction.focus = None,
+                Key::Named(NamedKey::Escape) => {
+                    game.auction.escape();
+                }
                 Key::Named(NamedKey::Backspace) => game.auction.backspace(),
                 _ => game.auction.type_text(event.text.as_deref().unwrap_or_default()),
             },

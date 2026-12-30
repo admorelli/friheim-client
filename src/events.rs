@@ -4688,9 +4688,11 @@ impl App {
             },
             // Friheim Auction House data line: structured, never chat.
             MapEvent::AuctionHouse(line) => {
-                let opens = line.starts_with("BEGIN\t");
+                let was_open = game.auction.frame.open;
                 game.auction.apply_line(&line);
-                if opens {
+                // Tab snapshots open the window; full-screen metadata
+                // (categories/detail/preview) never reopens a closed one.
+                if game.auction.frame.open && (!was_open || line.starts_with("BEGIN\t")) {
                     escape::touch(&mut game.esc_order, escape::WindowId::AuctionHouse);
                 }
             }
