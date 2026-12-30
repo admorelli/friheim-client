@@ -270,8 +270,10 @@ impl Game {
         }
     }
 
-    /// The input box's OK: nothing for an empty field; otherwise the answer goes to an NPC still in view (a text
-    /// one also to id 0) and the box closes.
+    /// The input box's OK: the answer (empty text included, for scripts
+    /// that ask to leave it blank) goes to an NPC in view or to the NPC
+    /// whose dialogue is open even if hidden (Friheim @ah), and the box
+    /// closes.
     pub(crate) fn submit_input(&mut self) {
         let Some(dialog) = &mut self.dialog else { return };
         let Some(answer) = dialog.input.as_ref().and_then(npc_input::Input::answer) else { return };
@@ -279,8 +281,8 @@ impl Game {
         let (npc, over) = (dialog.npc, !dialog.said && dialog.menu.is_none() && !dialog.talking);
         let in_view = self.units.contains_key(&npc);
         let _ = match answer {
-            npc_input::Answer::Number(value) if in_view => self.session.input_number(npc, value),
-            npc_input::Answer::Text(text) if in_view || npc == 0 => self.session.input_text(npc, &text),
+            npc_input::Answer::Number(value) if npc_input::submits(npc, false, in_view, Some(npc)) => self.session.input_number(npc, value),
+            npc_input::Answer::Text(text) if npc_input::submits(npc, true, in_view, Some(npc)) => self.session.input_text(npc, &text),
             _ => Ok(()),
         };
         // A box that came alone leaves nothing on screen: the talk is over until the script says more.

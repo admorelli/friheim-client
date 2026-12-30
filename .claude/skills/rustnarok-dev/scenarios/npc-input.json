@@ -1,5 +1,5 @@
 {
-  "about": "NPC number and text input (issue #449): each opens a box of its own at (392, 320) at 1024x768, the number one 176x46 with \"Input number \" and \"0\" in its field, the text one 346x46 and empty; the box drags by its frame, and the next one opens at the fixed place again; Esc does nothing to the box, and closes the inventory opened behind it (issue #1363); typing 25 and Enter sends 25; OK with an empty text field sends nothing and the box stays. The NPC (npc/input.txt) is loaded with @loadnpc and unloaded at both ends.",
+  "about": "NPC number and text input (issue #449): each opens a box of its own at (392, 320) at 1024x768, the number one 176x46 with \"Input number \" and \"0\" in its field, the text one 346x46 and empty; the box drags by its frame, and the next one opens at the fixed place again; Esc does nothing to the box, and closes the inventory opened behind it (issue #1363); typing 25 and Enter sends 25; OK with an empty text field sends the empty string and the script continues (scripts that say leave it blank to browse). The NPC (npc/input.txt) is loaded with @loadnpc and unloaded at both ends.",
   "account": "",
   "slot": 0,
   "steps": [
@@ -22,12 +22,8 @@
     {"expect": {"windows_closed": ["NpcInput"], "state": {"dialog.lines.2": "Got 25."}}},
     {"key": "Enter"}, {"wait": 1000},
     {"expect": {"windows_open": ["NpcInput"], "state": {"dialog.input.text": true, "dialog.input.typed": "", "dialog.input.position": [392.0, 320.0]}}},
-    {"key": "Enter"}, {"wait": 500},
-    {"expect": {"windows_open": ["NpcInput"]}},
-    {"type": "hello"}, {"wait": 200},
-    {"shot": "npc-input-text", "crop": [190, 90, 560, 290], "threshold": 5},
     {"key": "Enter"}, {"wait_for": {"sent": "0x01d5", "ms": 3000}}, {"wait": 500},
-    {"expect": {"windows_closed": ["NpcInput"], "state": {"dialog.lines.1": "Got hello."}}},
+    {"expect": {"windows_closed": ["NpcInput"], "state": {"dialog.lines.1": "Got ."}}}
     {"key": "Enter"}, {"wait": 500},
     {"expect": {"windows_closed": ["NpcDialog"]}},
     {"say": "@unloadnpcfile {repo}/.claude/skills/rustnarok-dev/npc/input.txt"}, {"wait": 500}

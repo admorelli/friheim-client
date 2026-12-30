@@ -4375,6 +4375,8 @@ mod tests {
         assert_eq!(auction_intent("/AH search Poring Card"), Some("browse\tPoring Card".into()));
         assert_eq!(auction_intent("/auction claims"), Some("claims".into()));
         assert_eq!(auction_intent("/ah list"), Some("sell".into()));
+        assert_eq!(auction_intent("/ah search"), Some("open".into()), "blank search opens browse");
+        assert_eq!(auction_intent("/ah search   "), Some("open".into()));
         assert_eq!(auction_intent("/ahx"), None);
         assert_eq!(auction_intent("hello"), None);
     }

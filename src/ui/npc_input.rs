@@ -95,6 +95,23 @@ pub fn atoi(text: &str) -> i32 {
     if negative { value.wrapping_neg() } else { value }
 }
 
+/// Whether an input packet opens its box. A visible NPC always can; so
+/// can the NPC whose dialogue is already open, even when that NPC is a
+/// hidden script with no unit in view (Friheim's @ah broker is class -1
+/// and answers from anywhere). A text input for id 0 keeps its old
+/// standalone behaviour. Without the dialogue case the script waits for
+/// an answer to a box the player never sees, so the talk looks crashed.
+pub fn opens(npc: u32, text: bool, in_view: bool, dialog_npc: Option<u32>) -> bool {
+    in_view || dialog_npc == Some(npc) || (text && npc == 0)
+}
+
+/// Whether OK may send the answer: the same NPCs `opens` admitted. The
+/// hidden @ah broker is never in view, so gating the send on view alone
+/// would drop the answer even after the box opened.
+pub fn submits(npc: u32, text: bool, in_view: bool, dialog_npc: Option<u32>) -> bool {
+    opens(npc, text, in_view, dialog_npc)
+}
+
 /// What OK sends.
 #[derive(Debug, PartialEq)]
 pub enum Answer {
@@ -182,11 +199,12 @@ impl Input {
         self.typed.pop();
     }
 
-    /// What OK sends: nothing for an empty field (the box stays); a number read like `atoi`; text up to its first LF.
+    /// What OK sends: a number read like `atoi` (an emptied number field
+    /// is 0), and text up to its first LF. Empty text is a real answer,
+    /// not a refusal: scripts ask for it ("leave empty to browse"), and
+    /// rAthena accepts the one-byte NUL string and continues the script.
+    /// Refusing it left the Auction House blank search stuck on the box.
     pub fn answer(&self) -> Option<Answer> {
-        if self.typed.is_empty() {
-            return None;
-        }
         Some(if self.text { Answer::Text(self.typed.split('\n').next().unwrap_or_default().to_owned()) } else { Answer::Number(atoi(&self.typed)) })
     }
 
@@ -213,11 +231,11 @@ mod tests {
     #[test]
     fn reads_numbers_like_atoi() {
         assert_eq!([atoi("-5"), atoi("12abc"), atoi("abc"), atoi("025")], [-5, 12, 0, 25]);
-        // An empty field sends nothing; "0" as it opens sends 0.
+        // "0" as it opens sends 0; emptied, it still sends atoi("") = 0.
         let mut input = Input::new(false);
         assert_eq!(input.answer(), Some(Answer::Number(0)));
         input.backspace();
-        assert_eq!(input.answer(), None);
+        assert_eq!(input.answer(), Some(Answer::Number(0)));
         input.type_text("12345678901234567890");
         assert_eq!(input.typed, "123456789012");
     }
@@ -225,9 +243,28 @@ mod tests {
     #[test]
     fn sends_text_up_to_its_first_line_break() {
         let mut input = Input::new(true);
-        assert_eq!(input.answer(), None);
+        // Blank is an answer: the Auction House search says to leave it
+        // empty to browse, so OK must send "" and let the script run.
+        assert_eq!(input.answer(), Some(Answer::Text(String::new())));
         input.typed = "one\ntwo".into();
         assert_eq!(input.answer(), Some(Answer::Text("one".into())));
+    }
+
+    #[test]
+    fn hidden_dialogue_npc_input_opens_and_submits() {
+        // Friheim @ah: hidden class -1 broker, never a unit in view, but
+        // its dialogue (say/menu) is already open for that NPC id.
+        assert!(opens(4242, true, false, Some(4242)));
+        assert!(submits(4242, true, false, Some(4242)));
+        assert!(opens(4242, false, false, Some(4242)), "quantity/price inputs too");
+        assert!(submits(4242, false, false, Some(4242)));
+        // A stray input for some other unseen NPC still opens nothing.
+        assert!(!opens(4242, true, false, Some(7)));
+        assert!(!opens(4242, false, false, None));
+        // Visible NPCs and standalone text id 0 keep working.
+        assert!(opens(4242, false, true, None));
+        assert!(opens(0, true, false, None));
+        assert!(!opens(0, false, false, None));
     }
 
     #[test]

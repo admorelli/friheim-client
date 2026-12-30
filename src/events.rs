@@ -1735,9 +1735,11 @@ impl App {
                 // The menu comes on top, as a window that opens does.
                 game.front.raise(Top::NpcDialog);
             }
-            // The box opens only for an NPC in view (a text one also for id 0).
+            // The box opens for an NPC in view, for the NPC whose dialogue
+            // is already open even if hidden (Friheim @ah's class -1 broker
+            // has no unit to see), and for a standalone text id 0.
             MapEvent::NpcInput { npc, text } => {
-                if game.units.contains_key(&npc) || (text && npc == 0) {
+                if npc_input::opens(npc, text, game.units.contains_key(&npc), game.dialog.as_ref().map(|dialog| dialog.npc)) {
                     // Anchored under the say window when there is one, so the
                     // question and the box to answer it stay together; the
                     // fixed screen corner only for an input on its own.

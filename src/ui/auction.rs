@@ -1374,6 +1374,20 @@ mod tests {
     }
 
     #[test]
+    fn blank_search_browses_and_empty_snapshot_clears_rows() {
+        let mut window = window_with(&["BEGIN\tbrowse\tok", "ROW\tlisting\t7\t909\tJellopy\t10\t500\tSeller\t0", "END"]);
+        window.search = "   ".to_owned();
+        assert_eq!(window.click(Hit::Secondary).as_deref(), Some("browse"), "blank Search is browse-all");
+        window.focus = Some(Field::Search);
+        window.search.clear();
+        assert_eq!(window.enter().as_deref(), Some("browse"), "blank Enter is browse-all");
+        window.apply_line("BEGIN\tbrowse\tGrouped by currency, cheapest first.");
+        window.apply_line("END");
+        assert!(window.frame.open && window.rows.is_empty() && window.selected.is_none());
+        assert_eq!(window.click(Hit::Secondary).as_deref(), Some("browse"));
+    }
+
+    #[test]
     fn buy_intent_uses_selected_listing_and_qty() {
         let mut window = window_with(&["BEGIN\tbrowse\tok", "ROW\tlisting\t7\t909\tJellopy\t10\t500\tSeller\t0", "END"]);
         window.click(Hit::Row(0));
